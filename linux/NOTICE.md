@@ -5,7 +5,7 @@ Esta é uma versão não oficial do FL Mod Studio, feita a partir do código da 
 FL Mod Studio: Copyright (c) 2026 Matozanato and the FL Mod Studio team. A licença está em
 `LICENSE.txt` e as partes sob MIT em `LICENSE-MIT.txt`. O programa é gratuito e não pode ser vendido.
 
-O código original não foi alterado. As diferenças em relação à release do Windows são:
+As alterações no código estão em `CHANGES-spfl-mods.md`: uma mensagem clara para um `FL_2027.exe` vazio ou danificado, e os comandos `unpack` e `export` na linha de comando. As outras diferenças em relação à release do Windows são:
 
 - O programa foi congelado com o PyInstaller para Linux x86-64, e não para Windows.
 - O ponto de entrada é `modstudio_linux.py`, que:

@@ -1,6 +1,6 @@
 # FL Mod Studio no repositório
 
-O código do FL Mod Studio 0.4.1 está copiado em `vendor/fl-mod-studio`, sem alterações, a partir da tag `modstudio-0.4.1` do repositório oficial [Matozanato/FootballLife-new-leagues](https://github.com/Matozanato/FootballLife-new-leagues). Ele é idêntico ao zip `FootballLife-new-leagues-modstudio-0.4.1.zip`. A licença e os créditos estão em `vendor/fl-mod-studio/LICENSE` e `LICENSE-MIT`. Pela licença, o Mod Studio não pode ser vendido, a marca "Powered by FL ModStudio" deve ser mantida e as alterações devem ser informadas. As nossas ficam fora de `vendor/`, na pasta `linux/`, e estão descritas em `linux/NOTICE.md`.
+O código do FL Mod Studio 0.4.1 está copiado em `vendor/fl-mod-studio`, a partir da tag `modstudio-0.4.1` do repositório oficial [Matozanato/FootballLife-new-leagues](https://github.com/Matozanato/FootballLife-new-leagues). As melhorias são só deste repositório e estão listadas em `vendor/fl-mod-studio/CHANGES-spfl-mods.md`. O resto é idêntico ao zip `FootballLife-new-leagues-modstudio-0.4.1.zip`. A licença e os créditos estão em `vendor/fl-mod-studio/LICENSE` e `LICENSE-MIT`. Pela licença, o Mod Studio não pode ser vendido, a marca "Powered by FL ModStudio" deve ser mantida e as alterações devem ser informadas. As adaptações para Linux ficam fora de `vendor/`, na pasta `linux/`, e estão descritas em `linux/NOTICE.md`.
 
 O `.gitignore` bloqueia `.dll`, `.bin` e `.zip` no resto do repositório, mas libera `vendor/fl-mod-studio/`, porque os módulos do Mod Studio fazem parte do código.
 
@@ -57,7 +57,7 @@ pip install capstone Pillow
 
    ```bash
    cd vendor/fl-mod-studio/tools
-   python3 -c "import leaguebuilder as B; print(B.unpack_tables('../../../jogo', '../../../tabelas'))"
+   python3 leaguebuilder.py unpack --game ../../../jogo --out ../../../tabelas
    ```
 
 3. Confira o plano. Esse passo não grava nada:
@@ -74,6 +74,16 @@ pip install capstone Pillow
 
 O mundo é gravado em `jogo/SiderAddons/livecpk/_FL26Allsvenskan`, com o arquivo `fl26world.txt` que os módulos leem.
 
+5. Gere o zip para instalar em outro PC, por **My world → + Add... → Install the world**:
+
+   ```bash
+   python3 leaguebuilder.py export _FL26Allsvenskan --game ../../../jogo --out ../../../build/Allsvenskan.zip --version 1
+   ```
+
+   Com `--test`, o zip sai como teste e não conta como versão compartilhada.
+
+Se o `FL_2027.exe` estiver vazio ou danificado, o `build` para antes de começar e explica o problema.
+
 ## Receita da Allsvenskan
 
 `receitas/allsvenskan.json` define a liga com 16 clubes, turno e returno, temporada de fevereiro a dezembro e Malmö FF (1702) e IF Elfsborg (5325) como clubes do jogo, com as vagas continentais mantidas. As chaves da receita estão documentadas no início de `vendor/fl-mod-studio/tools/leaguebuilder.py`.
@@ -83,5 +93,5 @@ A lista de clubes é a da Allsvenskan 2025 e precisa ser confirmada para a tempo
 ## Estado (03/12/2026)
 
 - `plan`: aprovado com as tabelas dos três CPKs `data_s2627*` (competição 130, região 29, 1ª divisão da Suécia).
-- `build`: chega até as etapas de módulos e para sem o `FL_2027.exe`.
+- `build`: chega até as etapas de módulos e para sem o `FL_2027.exe`. Em uma pasta de teste sem executável, o mundo é gerado (14 clubes novos, 420 jogadores), e o `export --test` gera o zip com 115 arquivos.
 - Teste no jogo: pendente.

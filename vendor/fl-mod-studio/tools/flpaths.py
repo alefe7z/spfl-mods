@@ -28,6 +28,25 @@ def game_exe(folder):
     return os.path.join(folder, EXE_NAMES[0])
 
 
+def exe_problem(path):
+    """why `path` is not a Windows exe the tools can read (a sentence), or None when it is one.
+    spfl-mods: an empty or damaged FL_2027.exe made Build stop deep in the region headings with
+    `struct.error: ... buffer size is 0`; Build now says what is wrong before it starts."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(0x40)
+            if size < 0x40 or head[:2] != b"MZ":
+                return "%s is not a Windows program (%d bytes)" % (path, size)
+            pe = int.from_bytes(head[0x3c:0x40], "little")
+            f.seek(pe)
+            if pe + 4 > size or f.read(4) != b"PE\0\0":
+                return "%s is damaged (no PE header)" % path
+    except OSError as e:
+        return "%s cannot be read (%s)" % (path, e.strerror or e)
+    return None
+
+
 GAME_DIR  = os.environ.get("FL26_DIR",   r"C:\Football Life 2026")
 EXE       = os.environ.get("FL26_EXE",   game_exe(GAME_DIR))
 SIDER_DIR = os.environ.get("FL26_SIDER", os.path.join(GAME_DIR, "SiderAddons"))

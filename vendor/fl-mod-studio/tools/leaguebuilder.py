@@ -2,6 +2,12 @@ r"""python leaguebuilder.py plan  <recipe.json> [--base <pesdb dir>]
    python leaguebuilder.py build <recipe.json> [--base <pesdb dir>] [--game <dir>] [--replace]
    python leaguebuilder.py on    <world name> [--game <dir>]
    python leaguebuilder.py check [--game <dir>]
+   python leaguebuilder.py unpack --game <dir> --out <dir>
+   python leaguebuilder.py export <world name> --out <zip> [--game <dir>] [--version <v>] [--test]
+
+(spfl-mods) unpack and export are the window's Settings > Unpack the game's tables and Build >
+Export the world, for a world made without the window: unpack prints the folder to give as --base,
+export writes the zip that Install the world (My world > + Add...) puts on another PC.
 
 The league builder's core: one recipe in, one finished world out. The window (stage C,
 docs/developers/mod-studio.md) calls these same functions; this command line is for tests.
@@ -6892,6 +6898,12 @@ def write_managers(pl, base, db, raw, min_id, game, world, log=print):
 def build(pl, base, game, replace=False, log=print, before_full=None, on_ledger=None, keep_old=None,
           before_swap=None):
     flpaths.use_game(game, siderdir.find(game))   # the exe readers (caltab, region headings) look here
+    exe = flpaths.game_exe(game) if game else None
+    if exe and os.path.isfile(exe):
+        bad = flpaths.exe_problem(exe)
+        if bad:   # spfl-mods: said here, not as a struct.error from the region headings
+            raise BuildError("%s -- copy FL_2027.exe (or FL_2026.exe) again from the game folder, "
+                             "the one the game runs, then build again" % bad)
     use_game(game)                                # the caps of that game: Mod Studio builds in a new process
     use_squad(pl)                                 # World options > Players per new club
     out = os.path.join(siderdir.find(game), "livecpk", pl["world"])
@@ -11510,7 +11522,7 @@ def check(game, log=print):
 def main():
     a = sys.argv[1:]
     get = lambda k: a[a.index(k) + 1] if k in a else None
-    if not a or a[0] not in ("plan", "build", "on", "check"):
+    if not a or a[0] not in ("plan", "build", "on", "check", "unpack", "export"):
         print(__doc__)
         return 1
     game = get("--game") or GAME
@@ -11518,6 +11530,22 @@ def main():
     try:
         if a[0] == "check":
             return 0 if check(game) else 2
+        if a[0] == "unpack":                       # spfl-mods
+            if not get("--out"):
+                raise BuildError("unpack needs --out <folder for the tables>")
+            print(unpack_tables(game, get("--out")))
+            return 0
+        if a[0] == "export":                       # spfl-mods
+            if len(a) < 2 or a[1].startswith("--") or not get("--out"):
+                raise BuildError("export needs the world's name and --out <zip>")
+            from modstudio import installer
+            try:
+                info = installer.export_world(siderdir.find(game), a[1], get("--out"), log=print,
+                                              version=get("--version"), test="--test" in a)
+            except ValueError as e:
+                raise BuildError(str(e))
+            print("exported %s (version %s): %s" % (a[1], info.get("pack_version"), get("--out")))
+            return 0
         if a[0] == "on":
             switch_on(a[1], game)
             return 0
