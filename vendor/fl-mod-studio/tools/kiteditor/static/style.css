@@ -148,3 +148,16 @@ body.has-base .panel.patterns, body.has-base #slots .slot:not([data-k^=socks]), 
 .wide-field[hidden],#btnInstall[hidden]{display:none}
 #btnInstall + #btnKitServer{margin-top:8px}
 #btnKitServer.wide{width:100%}
+
+/* a folha do uniforme (sheet.js) */
+.canvas svg.sheet { width: min(100%, 1120px); filter: drop-shadow(0 14px 28px rgba(0,0,0,.35)); }
+svg.sheet .ol { fill: none; stroke: #20262c; stroke-opacity: .8; stroke-width: 1.7; stroke-linejoin: round; }
+svg.sheet .ol.thin { stroke-width: 1.1; stroke-opacity: .6; }
+svg.sheet text { font-family: "Arial Narrow", "Roboto Condensed", "Helvetica Neue", Arial, sans-serif; font-weight: 800; text-anchor: middle; }
+svg.sheet .pnum { font-size: 132px; letter-spacing: -4px; }
+svg.sheet .pname { font-size: 30px; letter-spacing: 2px; }
+svg.sheet .snum { font-size: 34px; }
+svg.sheet .stitle { font-size: 26px; fill: #1d2328; text-anchor: start; font-family: inherit; }
+svg.sheet .ssub { font-size: 14px; font-weight: 500; fill: #66717b; text-anchor: start; font-family: inherit; }
+svg.sheet .smark { font-size: 11px; font-weight: 500; fill: #9aa3ab; text-anchor: end; font-family: inherit; }
+.num-field{max-width:70px;text-align:center}

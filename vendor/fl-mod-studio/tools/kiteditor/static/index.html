@@ -41,6 +41,15 @@
     </section>
 
     <section class="card">
+      <h2>Nome e número</h2>
+      <div class="row">
+        <input id="player" class="field" maxlength="14" placeholder="Nome nas costas" aria-label="Nome nas costas">
+        <input id="number" class="field num-field" inputmode="numeric" maxlength="2" placeholder="Nº" aria-label="Número">
+      </div>
+      <p class="hint">Só no desenho. No jogo, nome e número vêm do elenco e da fonte do uniforme.</p>
+    </section>
+
+    <section class="card">
       <h2>Logos</h2>
       <div class="logos">
         <label class="logo-slot" data-slot="crest"><span class="ph">Escudo</span><input type="file" accept="image/*"><button class="x" title="Remover">×</button></label>
@@ -81,9 +90,8 @@
 
   <section class="stage">
     <div class="views seg" id="views">
-      <button data-v="front" class="on">Frente</button>
-      <button data-v="3d" title="Malha provisória; o modelo do jogo ainda não está integrado">3D (prévia)</button>
-      <button data-v="back">Costas</button>
+      <button data-v="front" class="on">Frente e costas</button>
+      <button data-v="3d">3D</button>
       <button data-v="texture">Textura do jogo</button>
     </div>
     <div class="canvas" id="canvas"></div>
@@ -99,109 +107,11 @@
   </aside>
 </main>
 
-<template id="tplKit">
-<svg class="kit" viewBox="0 0 520 720" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-  <defs>
-    <clipPath id="cBody"><path class="p-body"/></clipPath>
-    <clipPath id="cSleeveL"><path class="p-sleeveL"/></clipPath>
-    <clipPath id="cSleeveR"><path class="p-sleeveR"/></clipPath>
-    <clipPath id="cShorts"><path class="p-shorts"/></clipPath>
-    <clipPath id="cSockL"><path class="p-sockL"/></clipPath>
-    <clipPath id="cSockR"><path class="p-sockR"/></clipPath>
-    <linearGradient id="gSide" x1="0" x2="1">
-      <stop offset="0" stop-color="#000" stop-opacity=".30"/>
-      <stop offset=".16" stop-color="#000" stop-opacity=".06"/>
-      <stop offset=".42" stop-color="#fff" stop-opacity=".07"/>
-      <stop offset=".58" stop-color="#fff" stop-opacity=".04"/>
-      <stop offset=".84" stop-color="#000" stop-opacity=".06"/>
-      <stop offset="1" stop-color="#000" stop-opacity=".30"/>
-    </linearGradient>
-    <linearGradient id="gDown" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fff" stop-opacity=".10"/>
-      <stop offset=".5" stop-color="#fff" stop-opacity="0"/>
-      <stop offset="1" stop-color="#000" stop-opacity=".16"/>
-    </linearGradient>
-    <linearGradient id="gSleeve" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#fff" stop-opacity=".10"/>
-      <stop offset="1" stop-color="#000" stop-opacity=".22"/>
-    </linearGradient>
-    <filter id="fSoft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="7"/></filter>
-    <filter id="fShadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="14"/></filter>
-    <filter id="fFabric" x="0" y="0" width="100%" height="100%">
-      <feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" seed="4" result="n"/>
-      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .35 -.14"/>
-    </filter>
-  </defs>
-  <ellipse cx="260" cy="706" rx="130" ry="13" fill="#000" opacity=".28" filter="url(#fShadow)"/>
-
-  <g class="socks">
-    <path class="p-sockL fill-socks"/>
-    <path class="p-sockR fill-socks"/>
-    <rect x="186" y="540" width="56" height="24" class="fill-socks-top" clip-path="url(#cSockL)"/>
-    <rect x="278" y="540" width="56" height="24" class="fill-socks-top" clip-path="url(#cSockR)"/>
-    <rect x="186" y="562" width="56" height="3" fill="#000" opacity=".18" clip-path="url(#cSockL)"/>
-    <rect x="278" y="562" width="56" height="3" fill="#000" opacity=".18" clip-path="url(#cSockR)"/>
-    <rect x="180" y="540" width="160" height="160" fill="url(#gSide)"/>
-    <path class="p-sockL outline"/>
-    <path class="p-sockR outline"/>
-  </g>
-
-  <g class="shorts">
-    <path class="p-shorts fill-shorts"/>
-    <g clip-path="url(#cShorts)">
-      <path class="p-waist fill-shorts-dark"/>
-      <rect x="150" y="400" width="220" height="130" fill="url(#gDown)"/>
-      <rect x="150" y="400" width="220" height="130" fill="url(#gSide)"/>
-      <path d="M260 452 L262 520" stroke="#000" stroke-opacity=".25" stroke-width="3" filter="url(#fSoft)"/>
-      <image class="logo-shorts" preserveAspectRatio="xMidYMid meet"/>
-    </g>
-    <path class="p-shorts outline"/>
-  </g>
-
-  <g class="sleeve left">
-    <path class="p-sleeveL fill-sleeve"/>
-    <g clip-path="url(#cSleeveL)">
-      <g class="hoops-l"></g>
-      <path class="p-cuffL fill-cuff"/>
-      <rect x="100" y="80" width="90" height="130" fill="url(#gSleeve)"/>
-    </g>
-    <path class="p-sleeveL outline"/>
-  </g>
-  <g class="sleeve right">
-    <path class="p-sleeveR fill-sleeve"/>
-    <g clip-path="url(#cSleeveR)">
-      <g class="hoops-r"></g>
-      <path class="p-cuffR fill-cuff"/>
-      <rect x="330" y="80" width="90" height="130" fill="url(#gSleeve)" transform="translate(750 0) scale(-1 1)"/>
-    </g>
-    <path class="p-sleeveR outline"/>
-  </g>
-
-  <g class="body">
-    <path class="p-neckback fill-inner"/>
-    <path class="p-body fill-body"/>
-    <g clip-path="url(#cBody)">
-      <image class="pattern" preserveAspectRatio="none"/>
-      <path d="M196 176 Q214 262 204 372" stroke="#000" stroke-opacity=".18" stroke-width="16" fill="none" filter="url(#fSoft)"/>
-      <path d="M326 174 Q304 262 318 376" stroke="#000" stroke-opacity=".16" stroke-width="16" fill="none" filter="url(#fSoft)"/>
-      <path d="M244 126 Q256 250 240 370" stroke="#fff" stroke-opacity=".10" stroke-width="22" fill="none" filter="url(#fSoft)"/>
-      <rect x="160" y="60" width="200" height="340" fill="url(#gSide)"/>
-      <rect x="160" y="60" width="200" height="340" fill="url(#gDown)"/>
-      <image class="logo-crest" preserveAspectRatio="xMidYMid meet"/>
-      <image class="logo-brand" preserveAspectRatio="xMidYMid meet"/>
-      <image class="logo-sponsor" preserveAspectRatio="xMidYMid meet"/>
-      <rect x="160" y="60" width="200" height="340" filter="url(#fFabric)" opacity=".28"/>
-    </g>
-    <path class="p-collar fill-collar"/>
-    <path class="p-body outline"/>
-  </g>
-</svg>
-</template>
-
 <script type="importmap">
 { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
 </script>
 <script type="module" src="kit3d.js"></script>
+<script src="sheet.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -22,17 +22,6 @@ const SHAPE = {
 SHAPE.sleeveL = mirror(SHAPE.sleeveR);
 SHAPE.cuffL = mirror(SHAPE.cuffR);
 
-// onde o desenho do corpo e os logos ficam na ilustração (seguem o mapa da textura do kitmaker)
-const PANEL_BOX = { x: 129, y: 72, w: 262, h: 310 };
-// os logos nas vistas planas, convertidos das posições da textura (server.py, medidas em
-// uniformes do FL27): x = 129 + (tx - 640) * 262 / 768, y = 72 + (ty - 905) * 310 / 900
-const LOGO_BOX = {
-  crest: { x: 285, y: 138, w: 34, h: 34 },
-  brand: { x: 205, y: 143, w: 27, h: 27 },
-  sponsor: { x: 196, y: 178, w: 130, h: 48 },
-  shorts: { x: 306, y: 484, w: 20, h: 20 },
-};
-
 const SLOTS = [
   { key: "body", label: "Corpo" },
   { key: "second", label: "Secundária" },
@@ -48,7 +37,7 @@ const DEFAULT = {
   body: "#ffffff", second: "#0031a4", trim: "#0031a4", shorts: null,
   collar: "crew", view: "front", family: "all", slot: "body",
   logos: { crest: null, brand: null, sponsor: null },
-  base: null, baseName: "", team: "", teamName: "", variant: "p1", socks: null, socksTop: null, collarModel: 1,
+  base: null, baseName: "", team: "", teamName: "", number: "10", player: "", variant: "p1", socks: null, socksTop: null, collarModel: 1,
 };
 
 let S = load();
@@ -60,7 +49,6 @@ let CLUBS = [];          // [[id, nome], ...] do jogo e do mundo, dentro do FL M
 async function suite() {
   let info;
   try { info = await (await fetch("/api/suite")).json(); } catch { return; }
-  GAME_MODEL = !!info.models;
   if (!info.suite) return;
   document.body.classList.add("in-suite");
   $("#brandSub").textContent = info.world ? `FL Mod Studio · ${info.world}` : "FL Mod Studio";
@@ -131,81 +119,7 @@ const kitWords = () => `${S.pattern} ${S.body} ${S.second} ${S.trim}` + (S.short
 const panelUrl = (pattern, w, view) =>
   `/api/panel.png?kit=${encodeURIComponent(`${pattern} ${S.body} ${S.second} ${S.trim}`)}` + (w ? `&w=${w}` : "") + (view ? `&view=${view}` : "");
 
-// ---- ilustração -----------------------------------------------------------------------------
-function hoops(g, side, color) {
-  g.innerHTML = "";
-  if (!color) return;
-  let a = [406, 150], b = [378, 200];
-  if (side === "l") { a = [W - a[0], a[1]]; b = [W - b[0], b[1]]; }
-  const ex = b[0] - a[0], ey = b[1] - a[1], el = Math.hypot(ex, ey);
-  const e = [ex / el, ey / el];
-  let n = [-e[1], e[0]];
-  const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  if ((260 - mid[0]) * n[0] + (100 - mid[1]) * n[1] < 0) n = [-n[0], -n[1]];
-  for (const [t0, t1] of [[24, 38], [58, 72]]) {
-    const pts = [[a, -40, t0], [b, 40, t0], [b, 40, t1], [a, -40, t1]]
-      .map(([p, s, t]) => `${p[0] + e[0] * s + n[0] * t},${p[1] + e[1] * s + n[1] * t}`).join(" ");
-    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
-    poly.setAttribute("points", pts);
-    poly.setAttribute("fill", color);
-    g.appendChild(poly);
-  }
-}
-
-function setImg(el, href, box) {
-  if (!href) { el.removeAttribute("href"); el.setAttribute("width", 0); return; }
-  el.setAttribute("href", href);
-  for (const k of ["x", "y"]) el.setAttribute(k, box[k]);
-  el.setAttribute("width", box.w);
-  el.setAttribute("height", box.h);
-}
-
-function drawKit() {
-  const host = $("#canvas");
-  let svg = host.querySelector("svg.kit");
-  if (!svg) {
-    host.innerHTML = "";
-    svg = $("#tplKit").content.firstElementChild.cloneNode(true);
-    host.appendChild(svg);
-  }
-  const back = S.view === "back";
-  const R = roles();
-  const body = back ? SHAPE.bodyBack : S.collar === "v" ? SHAPE.bodyV : SHAPE.body;
-  const set = (cls, d) => svg.querySelectorAll("." + cls).forEach((p) => p.setAttribute("d", d));
-  set("p-body", body);
-  set("p-sleeveL", SHAPE.sleeveL);
-  set("p-sleeveR", SHAPE.sleeveR);
-  set("p-cuffL", SHAPE.cuffL);
-  set("p-cuffR", SHAPE.cuffR);
-  set("p-shorts", SHAPE.shorts);
-  // meião: canela com panturrilha e a dobra do topo
-  const sock = (cx) => `M${cx - 23} 540 L${cx + 23} 540 Q${cx + 29} 602 ${cx + 19} 662 L${cx + 16} 694 Q${cx} 700 ${cx - 16} 694 L${cx - 19} 662 Q${cx - 29} 602 ${cx - 23} 540 Z`;
-  set("p-sockL", sock(214));
-  set("p-sockR", sock(306));
-  set("p-waist", SHAPE.waist);
-  set("p-neckback", back ? "" : S.collar === "v" ? SHAPE.neckbackV : SHAPE.neckback);
-  set("p-collar", back ? SHAPE.collarBack : S.collar === "v" ? SHAPE.collarV : SHAPE.collar);
-
-  const fill = (cls, c) => svg.querySelectorAll("." + cls).forEach((p) => p.setAttribute("fill", c));
-  fill("fill-body", S.body);
-  fill("fill-inner", shade(S.body, lum(S.body) > 0.5 ? 0.72 : 0.6));
-  fill("fill-sleeve", R.hoopSleeves ? S.second : R.sleeves);
-  fill("fill-cuff", R.cuffs);
-  fill("fill-collar", R.collar);
-  fill("fill-shorts", R.shorts);
-  fill("fill-shorts-dark", shade(R.shorts, 0.82));
-  fill("fill-socks", R.socks);
-  fill("fill-socks-dark", shade(R.socks, 0.8));
-  fill("fill-socks-top", R.socksTop);
-  hoops(svg.querySelector(".hoops-l"), "l", R.hoopSleeves ? S.body : null);
-  hoops(svg.querySelector(".hoops-r"), "r", R.hoopSleeves ? S.body : null);
-
-  setImg(svg.querySelector("image.pattern"), panelUrl(S.pattern, 520, back ? "back" : null), PANEL_BOX);
-  setImg(svg.querySelector(".logo-crest"), back ? null : S.logos.crest, LOGO_BOX.crest);
-  setImg(svg.querySelector(".logo-brand"), back ? null : S.logos.brand, LOGO_BOX.brand);
-  setImg(svg.querySelector(".logo-sponsor"), back ? null : S.logos.sponsor, LOGO_BOX.sponsor);
-  setImg(svg.querySelector(".logo-shorts"), back ? null : S.logos.crest, LOGO_BOX.shorts);
-}
+// a ilustração (vista Frente e costas) está em sheet.js
 
 let texUrl = null, texTimer = null, texSeq = 0;
 const texBody = () => ({ kit: kitWords(), crest: S.logos.crest, sponsor: S.logos.sponsor, brand: S.logos.brand, base: S.base });
@@ -239,8 +153,6 @@ function drawTexture() {
 
 // a vista 3D (kit3d.js, módulo): monta uma vez e troca só a textura e a gola
 let k3d = null;
-// com o modelo do jogo extraído (GET /api/suite), Frente e Costas também são o 3D, parado
-let GAME_MODEL = false;
 function draw3D(side) {
   const host = $("#canvas");
   if (!window.Kit3D) { window.addEventListener("kit3d-ready", () => render(), { once: true }); return; }
@@ -259,12 +171,12 @@ function draw3D(side) {
 
 function render() {
   // com uma textura importada não há desenho para as vistas planas: mostra em 3D
-  if (S.base && !GAME_MODEL && (S.view === "front" || S.view === "back")) S.view = "3d";
+  if (S.base && (S.view === "front" || S.view === "back")) S.view = "3d";
+  if (S.view === "back") S.view = "front";             // a folha já tem as costas
   if (S.view === "texture") drawTexture();
   else if (S.view === "3d") draw3D();
-  else if (GAME_MODEL) draw3D(S.view);
-  else drawKit();
-  document.querySelectorAll('#views [data-v="front"], #views [data-v="back"]').forEach((b) => { b.hidden = !!S.base && !GAME_MODEL; });
+  else drawSheet();
+  document.querySelectorAll('#views [data-v="front"]').forEach((b) => { b.hidden = !!S.base; });
   $("#baseInfo").hidden = !S.base;
   $("#baseName").textContent = S.baseName || "textura importada";
   document.body.classList.toggle("has-base", !!S.base);
@@ -442,12 +354,18 @@ function wire() {
       }
       S.base = url;
       S.baseName = f.name;
-      if (S.view !== "texture" && !GAME_MODEL) { if (k3d) { k3d.dispose(); k3d = null; } $("#canvas").innerHTML = ""; S.view = "3d"; }
+      if (S.view !== "texture") { if (k3d) { k3d.dispose(); k3d = null; } $("#canvas").innerHTML = ""; S.view = "3d"; }
       render();
     } catch (err) { toast("Não consegui abrir a textura: " + err.message); }
   });
   $("#btnBaseOff").addEventListener("click", () => { S.base = null; S.baseName = ""; render(); });
 
+  $("#player").value = S.player || "";
+  $("#number").value = S.number ?? "10";
+  $("#player").addEventListener("input", (e) => { S.player = e.target.value; save(); render(); });
+  $("#number").addEventListener("input", (e) => {
+    S.number = e.target.value.replace(/\D+/g, "").slice(0, 2); e.target.value = S.number; save(); render();
+  });
   $("#team").value = S.team || "";
   $("#variant").value = S.variant || "p1";
   $("#team").addEventListener("input", (e) => {
