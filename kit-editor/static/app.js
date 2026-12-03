@@ -38,6 +38,8 @@ const SLOTS = [
   { key: "second", label: "Secundária" },
   { key: "trim", label: "Detalhes" },
   { key: "shorts", label: "Short" },
+  { key: "socks", label: "Meião" },
+  { key: "socksTop", label: "Faixa do meião" },
 ];
 
 const DEFAULT = {
@@ -46,7 +48,7 @@ const DEFAULT = {
   body: "#ffffff", second: "#0031a4", trim: "#0031a4", shorts: null,
   collar: "crew", view: "front", family: "all", slot: "body",
   logos: { crest: null, brand: null, sponsor: null },
-  base: null, baseName: "", team: "", variant: "p1",
+  base: null, baseName: "", team: "", variant: "p1", socks: null, socksTop: null, collarModel: 1,
 };
 
 let S = load();
@@ -83,7 +85,11 @@ function roles() {
   if (!S.shorts && shorts === S.body && p.name === "plain") shorts = S.second !== S.body ? S.second : S.trim;
   let collar = r(p.collar); if (collar === S.body) collar = S.second;
   let cuffs = r(p.cuffs); if (cuffs === S.body) cuffs = S.second;
-  return { sleeves: r(p.sleeves), hoopSleeves: p.sleeves === "h", shorts, collar, cuffs };
+  // meião automático: a cor do corpo, como o kitpics do Mod Studio põe no config.txt
+  const socks = S.socks || S.body;
+  // faixa automática: a cor dos detalhes, se for outra; senão a do meião
+  const socksTop = S.socksTop || (S.trim !== socks ? S.trim : socks);
+  return { sleeves: r(p.sleeves), hoopSleeves: p.sleeves === "h", shorts, collar, cuffs, socks, socksTop };
 }
 
 const kitWords = () => `${S.pattern} ${S.body} ${S.second} ${S.trim}` + (S.shorts ? ` ${S.shorts}` : "");
@@ -137,6 +143,10 @@ function drawKit() {
   set("p-cuffL", SHAPE.cuffL);
   set("p-cuffR", SHAPE.cuffR);
   set("p-shorts", SHAPE.shorts);
+  // meião: canela com panturrilha e a dobra do topo
+  const sock = (cx) => `M${cx - 23} 540 L${cx + 23} 540 Q${cx + 29} 602 ${cx + 19} 662 L${cx + 16} 694 Q${cx} 700 ${cx - 16} 694 L${cx - 19} 662 Q${cx - 29} 602 ${cx - 23} 540 Z`;
+  set("p-sockL", sock(214));
+  set("p-sockR", sock(306));
   set("p-waist", SHAPE.waist);
   set("p-neckback", back ? "" : S.collar === "v" ? SHAPE.neckbackV : SHAPE.neckback);
   set("p-collar", back ? SHAPE.collarBack : S.collar === "v" ? SHAPE.collarV : SHAPE.collar);
@@ -149,6 +159,9 @@ function drawKit() {
   fill("fill-collar", R.collar);
   fill("fill-shorts", R.shorts);
   fill("fill-shorts-dark", shade(R.shorts, 0.82));
+  fill("fill-socks", R.socks);
+  fill("fill-socks-dark", shade(R.socks, 0.8));
+  fill("fill-socks-top", R.socksTop);
   hoops(svg.querySelector(".hoops-l"), "l", R.hoopSleeves ? S.body : null);
   hoops(svg.querySelector(".hoops-r"), "r", R.hoopSleeves ? S.body : null);
 
@@ -200,6 +213,8 @@ function draw3D() {
     k3d = new window.Kit3D(host.querySelector(".stage3d"));
   }
   k3d.setCollar(S.collar);
+  k3d.setCollarModel(S.collarModel);
+  k3d.setSocks(roles().socks, roles().socksTop);
   withTexture((url) => k3d && k3d.setTexture(url));
 }
 
@@ -218,6 +233,7 @@ function render() {
   document.querySelectorAll("#collar button").forEach((b) => b.classList.toggle("on", b.dataset.v === S.collar));
   renderSlots();
   renderLogos();
+  $("#collarNum").textContent = S.collarModel;
   save();
 }
 
@@ -225,8 +241,9 @@ function render() {
 function renderSlots() {
   const R = roles();
   $("#slots").innerHTML = SLOTS.map(({ key, label }) => {
-    const auto = key === "shorts" && !S.shorts;
-    const c = key === "shorts" ? R.shorts : S[key];
+    const derived = key === "shorts" || key === "socks" || key === "socksTop";
+    const auto = derived && !S[key];
+    const c = derived ? R[key] : S[key];
     return `<label class="slot${S.slot === key ? " on" : ""}" data-k="${key}">
       <span class="sw" style="background:${c}"></span>
       <span><span class="lbl">${label}${auto ? " (auto)" : ""}</span><br><span class="hex">${c.toUpperCase()}</span></span>
@@ -326,6 +343,16 @@ function wire() {
   $("#btnSwap").addEventListener("click", () => { [S.body, S.second] = [S.second, S.body]; refreshThumbs(); render(); });
 
   $("#collar").addEventListener("click", (e) => { const v = e.target.dataset.v; if (v) { S.collar = v; render(); } });
+  // a gola do jogo: os números de models/golas/index.json (extrair_modelos.py), senão 1..138
+  let golas = Array.from({ length: 138 }, (_, i) => i + 1);
+  fetch("models/golas/index.json").then((r) => (r.ok ? r.json() : null)).then((l) => { if (l && l.length) golas = l; }).catch(() => {});
+  const stepCollar = (d) => {
+    const i = Math.max(0, golas.indexOf(Number(S.collarModel)));
+    S.collarModel = golas[(i + d + golas.length) % golas.length];
+    render();
+  };
+  $("#collarPrev").addEventListener("click", () => stepCollar(-1));
+  $("#collarNext").addEventListener("click", () => stepCollar(1));
   $("#views").addEventListener("click", (e) => {
     const v = e.target.dataset.v;
     if (v) { if (k3d) { k3d.dispose(); k3d = null; } S.view = v; $("#canvas").innerHTML = ""; render(); }
@@ -390,7 +417,8 @@ function wire() {
     try {
       const r = await fetch("/api/kitserver.zip", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...texBody(), team: S.team, var: S.variant }),
+        body: JSON.stringify({ ...texBody(), team: S.team, var: S.variant, collar: S.collarModel,
+          shortsColor: roles().shorts, socksColor: roles().socks }),
       });
       if (!r.ok) throw new Error(await r.text());
       const a = document.createElement("a");

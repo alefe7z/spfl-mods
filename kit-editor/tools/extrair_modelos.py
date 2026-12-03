@@ -3,11 +3,13 @@
     python3 kit-editor/tools/extrair_modelos.py <pasta Data do jogo ou dt35_g4.cpk>
 
 Lê do dt35_g4.cpk a camisa (shirt_out), as mangas curtas, a gola redonda e o calção e grava
-kit-editor/static/models/uniforme.json. O arquivo é do jogo: fica só no seu computador e o
+kit-editor/static/models/uniforme.json; as 153 golas do jogo vão para models/golas/<número>.json
+(o número é o Collar= do config.txt do Kit Server). O arquivo é do jogo: fica só no seu computador e o
 .gitignore o mantém fora do repositório. Sem ele, a vista 3D usa a malha aproximada.
 """
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -59,11 +61,25 @@ def main(argv):
                 fh.write(pack.read(path))
             meshes = fmdl.read(f)
             out["partes"][name] = [mesh_json(m) for k, m in enumerate(meshes) if keep is None or k in keep]
+        golas = sorted(n for n in pack.files if re.match(re.escape(U) + r"nocloth/#Win/collar_\d+\.fmdl$", n))
+        gdir = os.path.join(os.path.dirname(OUT), "golas")
+        os.makedirs(gdir, exist_ok=True)
+        nums = []
+        for n in golas:
+            num = int(re.search(r"collar_(\d+)", n).group(1))
+            f = os.path.join(tmp, "gola.fmdl")
+            with open(f, "wb") as fh:
+                fh.write(pack.read(n))
+            with open(os.path.join(gdir, "%d.json" % num), "w") as fh:
+                json.dump([mesh_json(m) for m in fmdl.read(f)], fh, separators=(",", ":"))
+            nums.append(num)
+        with open(os.path.join(gdir, "index.json"), "w") as fh:
+            json.dump(nums, fh)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w") as fh:
         json.dump(out, fh, separators=(",", ":"))
     n = sum(len(m["indices"]) // 3 for ms in out["partes"].values() for m in ms)
-    print("gravado %s: %d partes, %d triângulos" % (os.path.normpath(OUT), len(out["partes"]), n))
+    print("gravado %s: %d partes, %d triângulos; %d golas" % (os.path.normpath(OUT), len(out["partes"]), n, len(nums)))
     return 0
 
 

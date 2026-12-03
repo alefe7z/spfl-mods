@@ -279,6 +279,30 @@ function leg(sign) {
   });
 }
 
+// ---- meião ---------------------------------------------------------------------------------
+
+// O meião não está na textura do uniforme: no jogo ele vem do modelo do corpo, pintado com o
+// SocksColor do config.txt. Aqui é um perfil girado (canela, panturrilha, tornozelo) abaixo do calção.
+function sockGeometry() {
+  const lathe = (pts) => {
+    const g = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 56);
+    g.scale(1, 1, 1.12);         // a canela é mais funda do que larga
+    return g;
+  };
+  // a faixa do topo (a parte dobrada), um pouco mais larga que a canela
+  const band = lathe([[0.047, 0.0], [0.0525, -0.006], [0.0535, -0.05], [0.0515, -0.062], [0.049, -0.066]]);
+  const leg = lathe([
+    [0.0495, -0.058], [0.0545, -0.09], [0.0575, -0.14], [0.0555, -0.2], [0.047, -0.28],
+    [0.0385, -0.35], [0.035, -0.39], [0.0345, -0.41],
+  ]);
+  // o pé: uma cápsula deitada para a frente, saindo do tornozelo
+  const foot = new THREE.CapsuleGeometry(0.036, 0.11, 8, 24);
+  foot.rotateX(Math.PI / 2 - 0.25);
+  foot.scale(1, 0.8, 1);
+  foot.translate(0, -0.43, 0.05);
+  return { band, leg, foot };
+}
+
 // ---- material: tecido ---------------------------------------------------------------------
 
 // mapa de normais de malha de poliéster (furinhos em diagonal), gerado aqui
@@ -309,6 +333,21 @@ function knitNormal() {
   return t;
 }
 
+// uma malha do modelo do jogo (extrair_modelos.py) como geometria do three.js
+function gameGeometry(m, part) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(m.positions, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(m.normals, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(m.uvs, 2));
+  const idx = m.indices.slice();
+  // o Fox Engine enrola os triângulos no sentido horário; o three.js espera o anti-horário
+  for (let k = 0; k < idx.length; k += 3) [idx[k + 1], idx[k + 2]] = [idx[k + 2], idx[k + 1]];
+  g.setIndex(idx);
+  g.translate(0, -0.95, 0);
+  g.userData.part = part;
+  return g;
+}
+
 // ---- cena -----------------------------------------------------------------------------------
 
 export class Kit3D {
@@ -334,8 +373,8 @@ export class Kit3D {
     key.position.set(-1.2, 1.9, 2.2);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
-    key.shadow.camera.left = key.shadow.camera.bottom = -0.6;
-    key.shadow.camera.right = key.shadow.camera.top = 0.6;
+    key.shadow.camera.left = key.shadow.camera.bottom = -1.0;
+    key.shadow.camera.right = key.shadow.camera.top = 1.0;
     key.shadow.bias = -0.0004;
     key.shadow.normalBias = 0.01;
     key.shadow.radius = 4;
@@ -349,18 +388,18 @@ export class Kit3D {
 
     const ground = new THREE.Mesh(new THREE.CircleGeometry(0.9, 48), new THREE.ShadowMaterial({ opacity: 0.22 }));
     ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.33;
+    ground.position.y = -0.875;
     ground.receiveShadow = true;
     scene.add(ground);
 
     this.camera = new THREE.PerspectiveCamera(28, 1, 0.05, 20);
-    this.camera.position.set(0, 0.32, 2.35);
+    this.camera.position.set(0, 0.02, 3.3);
     const c = (this.controls = new OrbitControls(this.camera, r.domElement));
-    c.target.set(0, 0.2, 0);
+    c.target.set(0, -0.12, 0);
     c.enableDamping = true;
     c.enablePan = false;
     c.minDistance = 1.0;
-    c.maxDistance = 3.6;
+    c.maxDistance = 4.5;
     c.minPolarAngle = 0.55;
     c.maxPolarAngle = 1.95;
     c.update();
@@ -381,6 +420,15 @@ export class Kit3D {
     this.group = new THREE.Group();
     scene.add(this.group);
     this.game = null;
+    this.collarModel = 1;
+    this.collarGeo = null;
+    const sockMat = () => new THREE.MeshPhysicalMaterial({
+      color: 0xffffff, normalMap: knit, normalScale: new THREE.Vector2(0.35, 0.35), roughness: 0.85,
+      sheen: 0.5, sheenRoughness: 0.8, sheenColor: new THREE.Color(0x666666),
+    });
+    this.sockMat = sockMat();
+    this.bandMat = sockMat();
+    this.sockGeo = sockGeometry();
     this.build();
     this.loadGameModel();
 
@@ -402,28 +450,48 @@ export class Kit3D {
       const r = await fetch("models/uniforme.json");
       if (!r.ok) return;
       const data = await r.json();
-      this.game = Object.entries(data.partes).flatMap(([part, ms]) => ms.map((m) => {
-        const g = new THREE.BufferGeometry();
-        g.setAttribute("position", new THREE.Float32BufferAttribute(m.positions, 3));
-        g.setAttribute("normal", new THREE.Float32BufferAttribute(m.normals, 3));
-        g.setAttribute("uv", new THREE.Float32BufferAttribute(m.uvs, 2));
-        const idx = m.indices.slice();
-        // o Fox Engine enrola os triângulos no sentido horário; o three.js espera o anti-horário
-        for (let k = 0; k < idx.length; k += 3) [idx[k + 1], idx[k + 2]] = [idx[k + 2], idx[k + 1]];
-        g.setIndex(idx);
-        g.translate(0, -0.95, 0);
-        g.userData.part = part;
-        return g;
-      }));
+      this.game = Object.entries(data.partes).flatMap(([part, ms]) => ms.map((m) => gameGeometry(m, part)));
       this.build();
       this.host.dispatchEvent(new Event("kit3d-model"));
     } catch (e) { /* sem modelo do jogo: segue a malha aproximada */ }
   }
 
+  addSocks() {
+    for (const x of [-0.108, 0.108]) {
+      for (const [g, mat] of [[this.sockGeo.band, this.bandMat], [this.sockGeo.leg, this.sockMat], [this.sockGeo.foot, this.sockMat]]) {
+        const m = new THREE.Mesh(g, mat);
+        m.position.set(x, -0.405, 0.005);
+        m.castShadow = m.receiveShadow = true;
+        this.group.add(m);
+      }
+    }
+  }
+
+  // cor do meião e da faixa do topo
+  setSocks(color, band) {
+    this.sockMat.color.set(color);
+    this.bandMat.color.set(band || color);
+  }
+
+  // a gola do jogo de número n (models/golas/<n>.json), a do config.txt do Kit Server
+  async setCollarModel(n) {
+    n = Number(n) || 1;
+    if (n === this.collarModel && this.collarGeo) return;
+    this.collarModel = n;
+    try {
+      const r = await fetch(`models/golas/${n}.json`);
+      if (!r.ok || n !== this.collarModel) return;
+      this.collarGeo = (await r.json()).map((m) => gameGeometry(m, "gola"));
+      this.build();
+    } catch (e) { /* sem as golas extraídas: fica a do modelo */ }
+  }
+
   build() {
     this.group.clear();
+    this.addSocks();
     if (this.game) {
-      for (const g of this.game) {
+      const parts = this.game.filter((g) => !(this.collarGeo && g.userData.part === "gola")).concat(this.collarGeo || []);
+      for (const g of parts) {
         // o calção tem abas que dobram para dentro: os dois lados na mesma cor
         const mats = g.userData.part === "calcao" ? [this.both] : [this.outer, this.inner];
         for (const m of mats) {
@@ -469,7 +537,7 @@ export class Kit3D {
 
   view(side) {
     const d = this.camera.position.distanceTo(this.controls.target);
-    this.camera.position.set(0, 0.32, side === "back" ? -d : d);
+    this.camera.position.set(0, 0.02, side === "back" ? -d : d);
     this.controls.update();
   }
 

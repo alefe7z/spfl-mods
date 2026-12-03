@@ -77,10 +77,18 @@ O botão **3D (prévia)** mostra a textura aplicada ao modelo de uniforme do pr�
 python3 kit-editor/tools/extrair_modelos.py "C:\caminho\do\FL27\Data"
 ```
 
-O script grava `kit-editor/static/models/uniforme.json`, que o `.gitignore` mantém fora do Git. Sem esse arquivo, a vista 3D usa uma malha aproximada gerada em `static/kit3d.js`.
+O script grava `kit-editor/static/models/uniforme.json` e as 153 golas do jogo em `static/models/golas/` (`collar_001` a `collar_138` e `collar_901` a `collar_915`). O `.gitignore` mantém essa pasta fora do Git. Sem esse arquivo, a vista 3D usa uma malha aproximada gerada em `static/kit3d.js`.
 
 - `tools/cpk.py` lê o índice do CPK e extrai os arquivos.
 - `tools/fmdl.py` lê posições, normais, coordenadas de textura e triângulos dos `.fmdl`. Foi escrito a partir da estrutura observada nos arquivos do jogo.
 - A cena usa three.js 0.187.0 (licença MIT, em `static/vendor/three/`).
 
-Verificado com texturas reais do jogo e com kits do editor: frente, costas, mangas, gola e calção caem no lugar. A gola é sempre a redonda: a escolha "Em V" muda só as vistas planas.
+Verificado com texturas reais do jogo e com kits do editor: frente, costas, mangas, gola e calção caem no lugar. A escolha "Em V" muda só as vistas planas. No 3D vale a gola do jogo escolhida no cartão **Gola**.
+
+## Gola e meião
+
+- **Gola do jogo**: as setas percorrem as 153 golas extraídas do `dt35_g4.cpk`, e o 3D troca o modelo na hora. O número escolhido vai para o `config.txt` exportado como `Collar=N`.
+- **Meião** e **Faixa do meião**: cores do meião e da faixa do topo, nas vistas planas e no 3D. O 3D desenha o meião com faixa e pé, porque o FL27 não traz um modelo nem uma textura de meião no `dt34` ou no `dt35`. A cor do meião vai para o `config.txt` como `SocksColor`, e a do calção como `ShortsColor`.
+- A faixa do meião é só da prévia. O `config.txt` do jogo tem uma única cor de meião, e não foi verificado se o FL27 aceita uma segunda cor.
+
+Verificado: o `config.txt` exportado com a gola 57 e calção e meião pretos traz `Collar=57`, `ShortsColor=#101010` e `SocksColor=#101010`. Ainda não foi testado no jogo.

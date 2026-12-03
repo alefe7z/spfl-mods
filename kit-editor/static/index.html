@@ -31,6 +31,13 @@
         <button data-v="crew" class="on">Redonda</button>
         <button data-v="v">Em V</button>
       </div>
+      <div class="stepper" aria-label="Gola do jogo">
+        <span class="lbl">Gola do jogo</span>
+        <button id="collarPrev" class="ghost" title="Anterior">‹</button>
+        <span id="collarNum" class="num">1</span>
+        <button id="collarNext" class="ghost" title="Próxima">›</button>
+      </div>
+      <p class="hint">Modelo de gola do FL27 (Collar= no config.txt). Aparece na vista 3D.</p>
     </section>
 
     <section class="card">
@@ -90,12 +97,14 @@
 </main>
 
 <template id="tplKit">
-<svg class="kit" viewBox="0 0 520 560" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<svg class="kit" viewBox="0 0 520 720" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
   <defs>
     <clipPath id="cBody"><path class="p-body"/></clipPath>
     <clipPath id="cSleeveL"><path class="p-sleeveL"/></clipPath>
     <clipPath id="cSleeveR"><path class="p-sleeveR"/></clipPath>
     <clipPath id="cShorts"><path class="p-shorts"/></clipPath>
+    <clipPath id="cSockL"><path class="p-sockL"/></clipPath>
+    <clipPath id="cSockR"><path class="p-sockR"/></clipPath>
     <linearGradient id="gSide" x1="0" x2="1">
       <stop offset="0" stop-color="#000" stop-opacity=".30"/>
       <stop offset=".16" stop-color="#000" stop-opacity=".06"/>
@@ -120,7 +129,19 @@
       <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .35 -.14"/>
     </filter>
   </defs>
-  <ellipse cx="260" cy="532" rx="150" ry="16" fill="#000" opacity=".28" filter="url(#fShadow)"/>
+  <ellipse cx="260" cy="706" rx="130" ry="13" fill="#000" opacity=".28" filter="url(#fShadow)"/>
+
+  <g class="socks">
+    <path class="p-sockL fill-socks"/>
+    <path class="p-sockR fill-socks"/>
+    <rect x="186" y="540" width="56" height="24" class="fill-socks-top" clip-path="url(#cSockL)"/>
+    <rect x="278" y="540" width="56" height="24" class="fill-socks-top" clip-path="url(#cSockR)"/>
+    <rect x="186" y="562" width="56" height="3" fill="#000" opacity=".18" clip-path="url(#cSockL)"/>
+    <rect x="278" y="562" width="56" height="3" fill="#000" opacity=".18" clip-path="url(#cSockR)"/>
+    <rect x="180" y="540" width="160" height="160" fill="url(#gSide)"/>
+    <path class="p-sockL outline"/>
+    <path class="p-sockR outline"/>
+  </g>
 
   <g class="shorts">
     <path class="p-shorts fill-shorts"/>

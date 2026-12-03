@@ -171,14 +171,32 @@ def ftex_png(data):
 VARIANTS = re.compile(r"^[pg][1-9]$")
 
 
-def kitserver_zip(img, team, var):
+def set_config(path, values):
+    """troca no config.txt as chaves `values` (Key=valor), acrescentando as que faltarem"""
+    with open(path, encoding="utf-8-sig") as f:
+        lines = f.read().splitlines()
+    seen = set()
+    for i, line in enumerate(lines):
+        m = re.match(kitpics.CONFIG_LINE, line)
+        if m and m.group(2) in values:
+            seen.add(m.group(2))
+            lines[i] = "%s%s%s%s%s" % (m.group(1), m.group(2), m.group(3), values[m.group(2)], m.group(5) or "")
+    lines += ["%s=%s" % (k, v) for k, v in values.items() if k not in seen]
+    with open(path, "w", encoding="utf-8", newline="\r\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def kitserver_zip(img, team, var, config=None):
     """a pasta do Kit Server do clube `team` com o uniforme `var` (p1, p2, g1...), em zip:
-    <team>/<var>/u<team><var>.ftex, números e nomes próprios do Mod Studio e config.txt"""
+    <team>/<var>/u<team><var>.ftex, números e nomes próprios do Mod Studio e config.txt;
+    config: chaves do config.txt a trocar (Collar, ShortsColor, SocksColor)"""
     with tempfile.TemporaryDirectory() as tmp:
         pic = os.path.join(tmp, var + ".png")
         img.save(pic, "PNG")
         dst = os.path.join(tmp, str(team))
         kitpics.make_kit({var: pic}, team, dst)
+        if config:
+            set_config(os.path.join(dst, var, "config.txt"), config)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for d, _dirs, files in os.walk(dst):
@@ -244,7 +262,13 @@ class Handler(SimpleHTTPRequestHandler):
         team, var = str(body.get("team", "")), str(body.get("var", "p1"))
         if not team.isdigit() or not 0 < int(team) < 100000 or not VARIANTS.match(var):
             return self.send_error(400, "id do clube ou uniforme inválido")
-        return self.send_bytes(kitserver_zip(img, int(team), var), "application/zip")
+        config = {}
+        if str(body.get("collar", "")).isdigit():
+            config["Collar"] = str(int(body["collar"]))
+        for key, field in (("ShortsColor", "shortsColor"), ("SocksColor", "socksColor")):
+            if HEX.match(str(body.get(field, ""))):
+                config[key] = body[field].lower()
+        return self.send_bytes(kitserver_zip(img, int(team), var, config), "application/zip")
 
 
 def main():
