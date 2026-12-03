@@ -60,6 +60,7 @@ let CLUBS = [];          // [[id, nome], ...] do jogo e do mundo, dentro do FL M
 async function suite() {
   let info;
   try { info = await (await fetch("/api/suite")).json(); } catch { return; }
+  GAME_MODEL = !!info.models;
   if (!info.suite) return;
   document.body.classList.add("in-suite");
   $("#brandSub").textContent = info.world ? `FL Mod Studio · ${info.world}` : "FL Mod Studio";
@@ -69,6 +70,10 @@ async function suite() {
     $("#btnKitServer").classList.add("ghost");
     $("#kitServerHint").textContent = "Instalar no jogo grava o uniforme na biblioteca do Kit Server e a linha do clube no map.txt. O zip é a mesma pasta, para guardar ou compartilhar.";
   }
+  loadClubs();
+}
+
+async function loadClubs() {
   try { CLUBS = await (await fetch("/api/clubs")).json(); } catch { CLUBS = []; }
   if (CLUBS.length) {
     const dl = $("#clubList");
@@ -234,13 +239,17 @@ function drawTexture() {
 
 // a vista 3D (kit3d.js, módulo): monta uma vez e troca só a textura e a gola
 let k3d = null;
-function draw3D() {
+// com o modelo do jogo extraído (GET /api/suite), Frente e Costas também são o 3D, parado
+let GAME_MODEL = false;
+function draw3D(side) {
   const host = $("#canvas");
-  if (!window.Kit3D) { window.addEventListener("kit3d-ready", () => S.view === "3d" && draw3D(), { once: true }); return; }
+  if (!window.Kit3D) { window.addEventListener("kit3d-ready", () => render(), { once: true }); return; }
   if (!k3d || !host.contains(k3d.host)) {
     if (k3d) k3d.dispose();
-    host.innerHTML = '<div class="stage3d"></div><p class="hint3d">Arraste para girar · role para aproximar</p>';
+    const hint = side ? "Vista parada · use 3D (prévia) para girar" : "Arraste para girar · role para aproximar";
+    host.innerHTML = `<div class="stage3d"></div><p class="hint3d">${hint}</p>`;
     k3d = new window.Kit3D(host.querySelector(".stage3d"));
+    if (side) k3d.fixed(side);
   }
   k3d.setCollar(S.collar);
   k3d.setCollarModel(S.collarModel);
@@ -250,9 +259,12 @@ function draw3D() {
 
 function render() {
   // com uma textura importada não há desenho para as vistas planas: mostra em 3D
-  if (S.base && (S.view === "front" || S.view === "back")) S.view = "3d";
-  if (S.view === "texture") drawTexture(); else if (S.view === "3d") draw3D(); else drawKit();
-  document.querySelectorAll('#views [data-v="front"], #views [data-v="back"]').forEach((b) => { b.hidden = !!S.base; });
+  if (S.base && !GAME_MODEL && (S.view === "front" || S.view === "back")) S.view = "3d";
+  if (S.view === "texture") drawTexture();
+  else if (S.view === "3d") draw3D();
+  else if (GAME_MODEL) draw3D(S.view);
+  else drawKit();
+  document.querySelectorAll('#views [data-v="front"], #views [data-v="back"]').forEach((b) => { b.hidden = !!S.base && !GAME_MODEL; });
   $("#baseInfo").hidden = !S.base;
   $("#baseName").textContent = S.baseName || "textura importada";
   document.body.classList.toggle("has-base", !!S.base);
@@ -430,7 +442,7 @@ function wire() {
       }
       S.base = url;
       S.baseName = f.name;
-      if (S.view !== "texture") { if (k3d) { k3d.dispose(); k3d = null; } $("#canvas").innerHTML = ""; S.view = "3d"; }
+      if (S.view !== "texture" && !GAME_MODEL) { if (k3d) { k3d.dispose(); k3d = null; } $("#canvas").innerHTML = ""; S.view = "3d"; }
       render();
     } catch (err) { toast("Não consegui abrir a textura: " + err.message); }
   });
@@ -518,9 +530,9 @@ function wire() {
   LIB = await (await fetch("/api/patterns")).json();
   BY = Object.fromEntries(LIB.patterns.map((p) => [p.name, p]));
   if (!BY[S.pattern]) S.pattern = "stripes-7";
+  await suite();
   wire();
   renderFamilies();
   renderGrid();
   render();
-  suite();
 })();

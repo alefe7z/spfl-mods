@@ -55,7 +55,7 @@ python3 kit-editor/tools/extrair_modelos.py "C:\caminho\do\FL27"
 - As 153 golas do jogo, na vista 3D e no `config.txt` exportado.
 - Escudo, marca do fornecedor e patrocínio, enviados como imagem PNG.
 - Importação de uma textura do jogo (`.ftex` ou `.png`) para pôr logos por cima.
-- Vistas de frente, costas, 3D e da textura do jogo.
+- Vistas de frente, costas, 3D e da textura do jogo. Com os modelos do jogo extraídos, Frente e Costas mostram o modelo 3D do jogo com a câmera parada. Sem eles, mostram uma ilustração plana.
 - Exportação da textura de 2048 × 2048 em PNG, da pasta do Kit Server em zip e, no Mod Studio, instalação direta no jogo.
 
 O trabalho fica salvo no navegador ou na janela do editor.

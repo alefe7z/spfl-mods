@@ -541,6 +541,14 @@ export class Kit3D {
     this.controls.update();
   }
 
+  // vista fixa de frente ou de costas (as vistas Frente e Costas): sem girar nem aproximar
+  fixed(side) {
+    this.controls.enabled = false;
+    this.camera.position.set(0, 0.02, side === "back" ? -3.3 : 3.3);
+    this.controls.target.set(0, -0.12, 0);
+    this.controls.update();
+  }
+
   resize() {
     const w = this.host.clientWidth, h = this.host.clientHeight;
     if (!w || !h) return;
