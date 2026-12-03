@@ -1,0 +1,16 @@
+/attachments/
+/work/
+/save/
+/output/
+*.cpk
+*.bin
+*.exe
+*.dll
+*.log
+*.7z
+*.7z.*
+*.zip
+*.fl26pack
+EDIT*
+SYSTEM*
+GRAPHICS*
