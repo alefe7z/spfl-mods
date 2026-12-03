@@ -1,0 +1,6727 @@
+"""League Builder: new leagues, their clubs, the game's own leagues and clubs, and the build.
+
+Every page edits app.project.recipe (modstudio/project.py); leaguebuilder.py does the work.
+"""
+import csv, html, io, json, os, re
+
+from PySide6.QtCore import Qt, QObject, QSize, QTimer, Signal
+from PySide6.QtGui import QPixmap, QImage, QColor, QBrush, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QSplitter,
+                               QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+                               QFileDialog, QButtonGroup, QHeaderView, QAbstractItemView,
+                               QMessageBox, QScrollArea, QApplication, QCompleter, QToolButton, QMenu,
+                               QColorDialog, QGridLayout, QSizePolicy)
+
+import leaguebuilder as B
+import lbplayers
+import lbstadiums
+import fl26world
+import uefakey
+from .. import theme
+from .. import servers as S
+from .. import newlife as N
+from .. import access
+from .. import apart
+from .. import filecache
+from ..i18n import _, tr
+from ..competition_catalog import set_modern_mode, MODERN_WARNING
+from .. import qualification_data as Q
+from ..backups import snapshot
+from ..ui import Fold, Page, section, hint, row, ask, error, info, run_job, helpmark, helped, can_write, denied_box, denied
+from ..ui import save_switch, save_note, in_steps, next_turn, shown_world
+from ..project import is_27
+
+EURO_WORLD = "_FL26Euro"
+
+
+def database_note(project):
+    """a warning for the build log when a database mod's tables are switched on but the world is
+    built from the game's plain ones (#36): the world's copy of the tables would hide the mod's"""
+    mods = project.other_databases()
+    if not mods:
+        return ""
+    return _("CAREFUL: %s has its own database tables, but this world is built from the game's plain ones "
+             "(Settings). The world carries a copy of the tables and sits above it in sider.ini, so the "
+             "leagues and clubs of %s would go back to the plain game's. To keep them, point Settings > "
+             "game tables to its common\\etc\\pesdb folder and build again.") % (", ".join(mods), ", ".join(mods))
+
+
+def kits_note(project, game):
+    """B218: a warning when the world's new clubs get no kit: no kits file beside the tables, none
+    unpacked from the game and no mod that has one"""
+    if not any(B.new_club_count(L) for L in project.recipe["leagues"]) or B.kits_for(project.base, game):
+        return ""
+    return _("CAREFUL: no kits file (UniformParameter.bin) was found beside your tables, unpacked from the game "
+             "or in another mod, so the new clubs have no kit and the game calls them unlicensed. Unpack the "
+             "game's tables (Settings) and build again.")
+
+
+# the game's groups of clubs in no league (leaguebuilder.OTHERS), as Select Team names them
+def others_labels():
+    return {"europe": _("Other European teams"), "latam": _("Other Latin American teams"),
+            "asia": _("Other Asia-Oceania teams"), "africa": _("Other Africa teams"), "classic": _("Classic Teams")}
+
+
+def exhibition_note(pl):
+    """a warning for the build log when the world has exhibition leagues: the game's team list
+    for a new Master League career is the one Kick Off uses, so their clubs are in it"""
+    ex = [p["name"] for p in pl["leagues"] if p.get("exhibition")]
+    if not ex:
+        return ""
+    return _("CAREFUL: %s is for exhibition matches only, but its clubs still show in the team list when you "
+             "start a Master League career (the game has one list for both). Do not pick one of them: their "
+             "league never plays a season.") % ", ".join(ex)           # the world "Only the new European cups" builds (#36)
+PICTURES = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All files (*.*)"
+ALL_CLUBS = -1
+# the European competitions a league place can lead to (fl26world.COMPETITIONS), short names for
+# the league list
+SHORT = {0: "UCL", 1: "UEL", 2: "UECL", 3: "LIB", 4: "LIB-Q", 5: "AFC", 6: "CAF CL", 7: "CAF CC",
+         8: "AFC CL2", 9: "SUD", 10: "UCL-Q", 11: "UEL-Q", 12: "UECL-Q", 13: "CONCACAF", 14: "OFC CL", 15: "AFC CHL",
+         16: "LIB-F1", 17: "LIB-F2", 18: "LIB-F3", 19: "SUD-1"}
+TOP_FLIGHT = [[1, 10], [2, 1], [3, 2]]     # the preset: 1st UCL qualifying, 2nd UEL, 3rd UECL
+# the preset by the country's confederation (Country.bin): Asia to the AFC Champions League and
+# Champions League Two, South America to the Libertadores and the Sudamericana, Africa to the CAF
+# Champions League and Confederation Cup, North and Central America to the CONCACAF Champions Cup,
+# Oceania to the OFC Champions League; everyone else keeps the European one
+PRESETS = {
+    3: ("Top flight: 1st and 2nd AFC Champions League, 3rd AFC CL Two",
+        "1st and 2nd to the AFC Champions League, 3rd to the AFC Champions League Two",
+        [[1, 5], [2, 5], [3, 8]]),
+    # the qualifying round has no pool club: a place of ours there takes a shipped club's
+    # (fl26swiss cont_standins, issue #33)
+    4: ("Top flight: 1st-3rd Libertadores, 4th qualifying, 5th-6th Sudamericana",
+        "1st to 3rd to the Copa Libertadores, 4th to its qualifying rounds, 5th and 6th to the Copa Sudamericana",
+        [[1, 3], [2, 3], [3, 3], [4, 4], [5, 9], [6, 9]]),
+    5: ("Top flight: 1st and 2nd CAF Champions League, 3rd Confederation Cup",
+        "1st and 2nd to the CAF Champions League, 3rd to the CAF Confederation Cup",
+        [[1, 6], [2, 6], [3, 7]]),
+    6: ("Top flight: 1st-4th CONCACAF Champions Cup",
+        "1st to 4th to the CONCACAF Champions Cup (a knockout; MLS fills the rest of it)",
+        [[1, 13], [2, 13], [3, 13], [4, 13]]),
+    7: ("Top flight: 1st and 2nd OFC Champions League",
+        "1st and 2nd to the OFC Champions League",
+        [[1, 14], [2, 14]]),
+}
+UEFA_PRESET = ("Top flight: 1st UCL qualifying, 2nd UEL, 3rd UECL",
+               "1st to the Champions League qualifying, its August play-off (the winner plays the Champions "
+               "League, the loser the Europa League), 2nd to the Europa League, 3rd to the Conference League",
+               TOP_FLIGHT)
+
+
+_PIXMAPS = {}
+_MADE = set()       # the keys of _PIXMAPS with a picture: what warm() looks at (no QPixmap off this thread)
+
+
+def pixmap(path, size, kit=None):
+    """a small picture of `path`; with no path, the shield a NewLife club's shirt (`kit`) gives.
+    0.2.4: kept while the file stays the same (the Leagues page made 114 crests again on every
+    visit: 1.6 s of the 4.5 s it took to open on the Modpack)"""
+    if not path and not kit:
+        return None
+    # (a stamp seen in the last seconds: warm() asks for the same ones just before, in a worker; on
+    # the window's thread the 317 logos of a fill were 317 questions to a busy disk, B480 17.11.)
+    key = (path, filecache.recent_stamp(path), size) if path else (repr(kit), size)
+    if key in _PIXMAPS:
+        return _PIXMAPS[key]
+    pm = _pixmap(path, size, kit, key[1] if path else None)
+    if len(_PIXMAPS) > 4000:
+        _MADE.clear()
+        _PIXMAPS.clear()
+    _PIXMAPS[key] = pm
+    if pm is not None:
+        _MADE.add(key)
+    return pm
+
+
+_PNG = {}           # (path, stamp, size): the small picture as PNG, made ahead by warm()
+
+
+def warm(paths, sizes):
+    """make the small pictures of `paths` ahead, off the window's thread (PIL only; the QPixmap is
+    made on the window's thread from the PNG): the Modpack's 86 league logos took 1.5 s of a
+    switch with the window standing still (coldstart, 17.10.)"""
+    import lbassets
+    for path in paths:
+        if not path or not os.path.isfile(path):
+            continue
+        for size in sizes:
+            key = (path, filecache.stamp(path), size)
+            # B480 (16.11.2026): _MADE, not _PIXMAPS[key]: the QPixmap that line held for a moment
+            # was the last one left when the window's thread cleared _PIXMAPS meanwhile (over 4000
+            # pictures: the GigaPack's crests on the Clubs page), and a QPixmap freed on this thread
+            # closed Mod Studio (access violation, the stall probe at the end of a zip install)
+            if key in _PNG or key in _MADE:
+                continue
+            try:
+                buf = io.BytesIO()
+                lbassets.preview(path, size).save(buf, "PNG")
+                _PNG[key] = buf.getvalue()
+            except Exception:
+                pass
+
+
+def _pixmap(path, size, kit, st=None):
+    try:
+        ready = _PNG.pop((path, st if st is not None else filecache.stamp(path), size), None) if path else None
+        if ready:
+            pm = QPixmap()
+            pm.loadFromData(ready, "PNG")
+            return pm
+        if path:
+            import lbassets
+            im = lbassets.preview(path, size)
+        else:
+            import shieldcrest
+            im = shieldcrest.shield(kit, "", size * 2)
+            if im is None:
+                return None
+            im = im.resize((size, size))
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        pm = QPixmap()
+        pm.loadFromData(buf.getvalue(), "PNG")
+        return pm
+    except Exception:
+        return None
+
+
+def drop_zone_borders(leagues, gone):
+    """B537 (28.11.2026, rc0411c D3b): Remove of NB II took "above" off the NB III groups but left
+    their zone_border, and Build stopped on "zone_border is for a group of a division" until each
+    group was put right by hand. After a Remove a zone_border goes where it can no longer be one:
+    on a league that is no group of a division any more (no league above, or none other under it),
+    and the entries that send a club to a league that was removed."""
+    gone = {str(n).strip().lower() for n in gone}
+    for L in leagues:
+        zb = L.get("zone_border")
+        if not zb:
+            continue
+        up = L.get("above")
+        if up in (None, "") or not any(q is not L and q.get("above") == up for q in leagues):
+            L.pop("zone_border")
+            continue
+        if isinstance(zb, list):
+            keep = [e for e in zb if not (isinstance(e, dict) and str(e.get("to", "")).strip().lower() in gone)]
+            if len(keep) != len(zb):
+                if keep:
+                    L["zone_border"] = keep
+                else:
+                    L.pop("zone_border")
+
+
+def europe_text(L):
+    return ", ".join((_("cup winner") if int(pos) == B.CUP_WINNER else str(pos)) + " " + SHORT.get(comp, comp)
+                     for pos, comp in sorted(L.get("europe") or [], key=lambda e: (int(e[0]) == B.CUP_WINNER, e[0])))
+
+
+def world_dir(g, world):
+    """the world's folder in livecpk; "" without a game or a world"""
+    return os.path.join(g.livecpk_dir, world) if world and g.ok() else ""
+
+
+def world_crest(wdir, tid):
+    """the crest the build wrote for team `tid` in the world folder, or None (B89: a world from a
+    zip has no source pictures, only these)"""
+    if not wdir or tid is None:
+        return None
+    p = os.path.join(wdir, "common", "render", "symbol", "flag", "e_%06d_r.png" % int(tid))
+    return p if os.path.isfile(p) else None
+
+
+def world_logo(wdir, cid):
+    """the league logo the build wrote for competition `cid`, or None"""
+    if not wdir or cid is None:
+        return None
+    p = os.path.join(wdir, "common", "render", "symbol", "emblemLc", "emb_%04d_l.png" % int(cid))
+    return p if os.path.isfile(p) else None
+
+
+_PLAN_READS = {}    # plan path: [then, ...] waiting for a worker that reads it (built_plan then=)
+_PLAN_BAD = {}      # plan path: its stamp when a worker could not read it (built_plan then=)
+
+
+def built_plan(g, world, then=None):
+    """the world folder's leaguebuilder-plan.json, what the last Build made; None before the first.
+
+    then: for the window's thread. A plan not read yet (or changed since) is read by a worker, and
+    None comes back now; then() runs on the window's thread when it is read (the page fills again).
+    B480 (17.11.2026): the GigaPack's plan is 286 MB, and the first opening of Leagues after a start
+    read it here -- 9 s of a stopped window in the exe test of beta4p"""
+    if not world or not g.ok():
+        return None
+    path = os.path.join(g.livecpk_dir, world, "leaguebuilder-plan.json")
+    import threading
+    if then is not None and threading.current_thread() is threading.main_thread():
+        have = filecache.json_kept(path)
+        if have is not None:
+            return have[0]
+        if not os.path.isfile(path):
+            return None
+        if path in _PLAN_BAD and _PLAN_BAD[path] == filecache.stamp(path):
+            return None                   # it did not read, and it is as it was: not read again
+        if path in _PLAN_READS:
+            if then not in _PLAN_READS[path]:
+                _PLAN_READS[path].append(then)
+            return None
+        _PLAN_READS[path] = [then]
+
+        def read(_progress):
+            # beta4s 18.11.2026: a plan that does not read (cut short, not JSON) is noted with its
+            # stamp -- then() fills the page again, the fill asks again, and the window went on reading
+            # it in a worker and filling the page, turn after turn, for as long as the page was open
+            st = filecache.stamp(path)
+            try:
+                filecache.json_file(path)
+                _PLAN_BAD.pop(path, None)
+            except (OSError, ValueError):
+                _PLAN_BAD[path] = st
+
+        def over(*_a):
+            for fn in _PLAN_READS.pop(path, []):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        run_job(read, over, over)
+        return None
+    try:
+        return filecache.json_file(path)
+    except (OSError, ValueError):
+        return None
+
+
+class LineageAsk(B.BuildError):
+    """plan_of: idledger.LedgerAsk -- the author says which world it is (BuildPage.ask_lineage)"""
+    def __init__(self, text, ask):
+        super().__init__(text)
+        self.ask = ask
+
+
+class MainAsk(QObject):
+    """fn(x) on the window's thread, called from a worker that waits for its answer (B533: Build's
+    Retire question while the build process waits). Made on the window's thread; called from a
+    worker only (from the window's own thread a blocking queued call would wait for itself)"""
+    asked = Signal(object)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn, self.answer = fn, None
+        self.asked.connect(self._run, Qt.BlockingQueuedConnection)
+
+    def _run(self, x):
+        self.answer = self.fn(x)
+
+    def __call__(self, x):
+        self.answer = None
+        self.asked.emit(x)
+        return self.answer
+
+
+def plan_of(r, base, game, src=None, warn=False):
+    """leaguebuilder.plan of the recipe r; the leagues of the last Build keep their ids (a career, Kit
+    Server and scoreboard maps hold them). No window work: it runs in a worker (BuildPage.plan_bg).
+    17.11.2026: a world shared before (an id ledger, idledger.find; src: the recipe's file) keeps the
+    ids of the version shared last instead, and Build checks that none of them went (pl["id_ledger"])"""
+    import idledger
+    notes = []
+    try:
+        path, led = idledger.find(r, src, game.livecpk_dir if game.ok() else None, notes)
+    except idledger.LedgerAsk as e:
+        raise LineageAsk(str(e), e)
+    except idledger.LedgerError as e:
+        raise B.BuildError(str(e))
+    idledger.keep_found(path, led, game.livecpk_dir if game.ok() else None, notes)   # 21.11.: the zip's, for the next Build
+    if led is None:
+        pl = B.plan(r, base, built_plan(game, r["world"]))
+    else:
+        pl = B.plan(idledger.pinned_recipe(idledger.absolute_ledger(r, src), led), base, led["plan"])
+        pl["id_ledger"] = path
+        if warn:                          # Check the plan (ledger_note): the ledger is read once, here
+            pl["id_check"] = {"version": led.get("version"),
+                              "probs": idledger.plan_warnings(pl, led, (pl.get("settings") or {}).get(idledger.RETIRE_KEY))}
+    if notes:                             # Check the plan and Build say them (ledger_note, build)
+        pl["id_notes"] = notes
+    return pl
+
+
+def wrapped(label):
+    label.setWordWrap(True)
+    return label
+
+
+def datetime_today():
+    import datetime
+    return datetime.date.today().strftime("%d.%m.%Y")
+
+
+def ledger_note(pl, log):
+    """Check the plan: which version's ids the Build keeps, and what of it the plan will most
+    likely drop (idledger.plan_warnings; Build's own check at the end is the one that counts)"""
+    for t in pl.get("id_notes") or []:    # which ledgers were left out, a ledger taken from a zip (find)
+        log("\n" + tr(t))
+    if not pl.get("id_ledger"):
+        return
+    import idledger
+    got = pl.pop("id_check", None)
+    if got is None:
+        try:
+            led = idledger.load(pl["id_ledger"], pl.get("world"))
+        except idledger.LedgerError as e:
+            log("\n" + tr(str(e)))
+            return
+        if led is None:
+            return
+        got = {"version": led.get("version"),
+               "probs": idledger.plan_warnings(pl, led, (pl.get("settings") or {}).get(idledger.RETIRE_KEY))}
+        del led
+    probs, version = got["probs"], got["version"]
+    if not probs:
+        log("\n" + _("Ids: kept as in %s, the version you shared last -- its careers go on with this "
+                     "Build (the players are checked at the Build).") % version)
+        return
+    log("\n" + _("Warning: this plan drops ids of %s, the version you shared last (%s). Build will stop and "
+                 "ask you to retire them, or put them back:") % (version, idledger.summary(probs)))
+    for line in idledger.problem_lines(probs, 12):
+        log("  " + tr(line))
+
+
+def built_league(g, world, name, built=None):
+    """what the last Build gave a league: its ids (cid, rid) and its clubs' team ids (teams);
+    {} before the first Build, and for a league added since. `name` may be the league itself: one
+    renamed since is found under a name it had (built_as, as leaguebuilder.plan finds it)"""
+    was = []
+    if isinstance(name, dict):
+        name, was = name.get("name"), list(name.get("built_as") or [])
+    built = built if built is not None else built_plan(g, world)
+    ps = {p.get("name"): p for p in (built or {}).get("leagues") or [] if isinstance(p, dict)}
+    for n in [name] + was[::-1]:
+        if n in ps:
+            return ps[n]
+    return {}
+
+
+def built_logo(project, L):
+    """the logo the last Build wrote for the recipe's league L in the world folder, when L's own
+    logo picture is not on this PC (a world from a zip: Leagues shows the same, B89); else None"""
+    if not L or not L.get("logo") or os.path.exists(L["logo"]):
+        return None
+    g = getattr(getattr(project, "app", None), "game", None)
+    world = project.recipe.get("world")
+    try:
+        return world_logo(world_dir(g, world), built_league(g, world, L).get("cid")) if g else None
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+_COPIES = {}        # plan path: (its stamp, {picture path: [world-folder files]}) (world_copy)
+_COPIES_WAIT = {}   # plan path: [then, ...] waiting for the worker that makes it
+
+
+def world_copies(g, world, base, then=None):
+    """{picture path: [the world-folder files the last Build made of it]} of every picture of the
+    last Build's plan that is not on this PC (leaguebuilder.picture_jobs missing=), or None while
+    the plan is read or this is made: then() runs on the window's thread when it is there"""
+    import threading
+    if not world or not g or not g.ok():
+        return None
+    path = os.path.join(g.livecpk_dir, world, "leaguebuilder-plan.json")
+    st = filecache.stamp(path)
+    have = _COPIES.get(path)
+    if have is not None and have[0] == st:
+        return have[1]
+    if st is None:
+        return None
+    if threading.current_thread() is not threading.main_thread():
+        then = None
+    if then is not None:
+        if path in _COPIES_WAIT:
+            if then not in _COPIES_WAIT[path]:
+                _COPIES_WAIT[path].append(then)
+            return None
+        pl = built_plan(g, world, then=lambda: world_copies(g, world, base, then))
+        if pl is None:
+            return None
+        _COPIES_WAIT[path] = [then]
+
+        def make(_progress):
+            _COPIES[path] = (st, _copies_of(pl, base))
+
+        def over(*_a):
+            for fn in _COPIES_WAIT.pop(path, []):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        run_job(make, over, over)
+        return None
+    pl = built_plan(g, world)
+    if pl is None:
+        return None
+    _COPIES[path] = (st, _copies_of(pl, base))
+    return _COPIES[path][1]
+
+
+def _copies_of(pl, base):
+    missing = {}
+    try:
+        B.picture_jobs(pl, base, lambda *a: None, None, missing)
+    except Exception:                    # an old plan without a key it now reads: nothing shown
+        pass
+    return missing
+
+
+def world_copy(project, path, then=None):
+    """the world folder's own copy of picture `path` when the file is not on this PC (a world from
+    a zip names its maker's files, "source/d004/...", installer.no_local_paths), else None. Build
+    keeps that copy (leaguebuilder.have_picture), so Mod Studio shows it in the picture's place
+    (antonimus 26.11.: AFC Challenge League's logo on Cups said "(file moved or deleted)").
+    then: as world_copies, for a plan not read yet"""
+    if not path or os.path.exists(path) or project is None:
+        return None
+    g = getattr(getattr(project, "app", None), "game", None)
+    world = (getattr(project, "recipe", None) or {}).get("world")
+    try:
+        copies = world_copies(g, world, getattr(project, "base", None), then)
+        wdir = world_dir(g, world)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    for rel in (copies or {}).get(path) or ():
+        p = os.path.join(wdir, *rel.split("/"))
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def select_team_text(L, b, plan):
+    """where the last Build put a league in Select Team: its own place, one of the game's groups
+    it took over (#73), or none (#39, it plays but no career starts in it)"""
+    if L.get("exhibition"):
+        return _("exhibition only")
+    if not b:
+        return _("not built yet") if plan else ""
+    slot = b.get("slot")
+    if slot is None:
+        return ""
+    if slot == fl26world.NO_SLOT:
+        return _("no place (it plays)")
+    if slot in fl26world.POOL_SLOTS:
+        return _("in place of %s") % _(fl26world.POOL_SLOTS[slot])
+    return _("yes")
+
+
+class PlaceBox(QComboBox):
+    """a combo in a table row: the mouse wheel scrolls the table, it does not change the pick"""
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+def place_box(page, L, seen, b):
+    """the Select Team cell of a league (New leagues, the Leagues page's places table): where the
+    last Build put it, or the place of one of the game's "other" groups it takes (recipe
+    select_team; vmican 02.11.: with a South American world the Other Latin American Teams are
+    of no use)"""
+    box = PlaceBox()
+    # a table row gives its widget ~20 px: with the inputs' 4 px padding the text was cut at the bottom
+    # (the rule is the theme's, QComboBox#rowbox: a style sheet of its own cost 1.7 ms a row)
+    box.setObjectName("rowbox")
+    box.setFocusPolicy(Qt.StrongFocus)
+    box.addItem(_("Automatic: %s") % seen if seen else _("Automatic"), "")
+    for key, slot in fl26world.POOL_PICK.items():
+        box.addItem(_("in place of %s") % _(fl26world.POOL_SLOTS[slot]), key)
+    box.setCurrentIndex(max(0, box.findData(L.get("select_team") or "")))
+    tip = _("Automatic: the order (#) decides, and the game's Other ... groups give their place last. Pick "
+            "a group to give its place in Select Team to this league; that group's own clubs are then "
+            "not in Select Team. Build puts it there.")
+    want = fl26world.POOL_PICK.get(L.get("select_team"))
+    if want is not None and b and b.get("slot") != want:
+        tip += "\n" + _("Not built like this yet: press Build.")
+    box.setToolTip(tip)
+    box.currentIndexChanged.connect(lambda _n, box=box: pick_place(page, L, box.currentData()))
+    return box
+
+
+def pick_place(page, L, key):
+    leagues = page.project.recipe["leagues"]
+    if (L.get("select_team") or "") == (key or "") or not any(M is L for M in leagues):
+        return
+    other = next((M.get("name") for M in leagues if M is not L and key and M.get("select_team") == key), None)
+    if other:
+        page.say(_("%s has that place already: set it back to Automatic first.") % other, "warn")
+        QTimer.singleShot(0, page.refresh)
+        return
+    if key:
+        L["select_team"] = key
+    else:
+        L.pop("select_team", None)
+    # not from inside the combo's own signal: touch() rebuilds the table and the combo with it
+    QTimer.singleShot(0, page.project.touch)
+
+
+def fmt_text(L):
+    if L.get("apertura"):
+        return _("Apertura + Clausura")
+    if L.get("split"):
+        s = L["split"]
+        gl = s.get("group_legs", 1)
+        if isinstance(gl, list):
+            return _("%dx, then %s") % (s.get("legs", 2), " / ".join("%d %dx" % x for x in zip(s["groups"], gl)))
+        return _("%dx, then %s %dx") % (s.get("legs", 2), "/".join(map(str, s["groups"])), gl)
+    return _("everyone %dx") % L.get("legs", 2)
+
+
+class FitCard(QFrame):
+    """a card that keeps the height its wrapped text needs at the width it has: a layout's minimum
+    height does not ask heightForWidth, so a short window squeezed the card and cut its hints off
+    (LaraCroft, 06.10.; the page scrolls instead now)"""
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        lay = self.layout()
+        if lay is not None and lay.hasHeightForWidth():
+            h = lay.heightForWidth(self.width())
+            if h > 0 and h != self.minimumHeight():
+                self.setMinimumHeight(h)
+
+
+def noted(*widgets):
+    """a row of controls with its hint under it, not beside it: a wrapped label beside a control
+    gets a height for a width it does not end up with, and with Windows scaling up the text was
+    cut off (LaraCroft, 06.10.)"""
+    *top, note = widgets
+    w = QWidget()
+    v = QVBoxLayout(w)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(2)
+    v.addWidget(row(*top))
+    v.addWidget(note)
+    return w
+
+
+_BUTTON_W = {}
+
+
+class PictureField(QWidget):
+    """a picture file: a preview, Pick and Clear. compact: one line for a table cell -- the buttons
+    side by side and an empty preview that says what it means in its tooltip"""
+
+    def __init__(self, value=None, size=72, empty="(made for you)", compact=False, kept=None, project=None):
+        super().__init__()
+        self.path, self.size, self.empty, self.compact = value or None, size, empty, compact
+        # project: the world's copy is found by itself (world_copy), on every page with a picture
+        # of a world from a zip, not on Leagues alone (antonimus 26.11., mato: "intuitivnije")
+        self.project = project
+        if kept is None and project is not None:
+            kept = world_copy(project, self.path, then=self._found)
+        # the copy the built world has of the picture (world_logo): a world from a zip names its
+        # maker's files ("source/d004/...", installer.no_local_paths), which are on no other PC;
+        # Build keeps the world's own copy then (leaguebuilder.have_picture), so it is shown in
+        # their place while the path is the one the field was opened with
+        self.kept, self.was = kept, self.path
+        self.changed = None                   # called after Pick or Clear
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.view = QLabel()
+        self.view.setFixedSize(size + 8, size + 8)
+        self.view.setAlignment(Qt.AlignCenter)
+        # (the border is the theme's, QLabel#picview: a style sheet of its own and two size hints
+        # made a table of 190 cups cost 0.6 s in these cells alone, 11.11.)
+        self.view.setObjectName("picview")
+        if not QApplication.instance().styleSheet():           # a dialog of a test, no theme
+            self.view.setStyleSheet("border: 1px solid %s; background: %s;" % (theme.BORDER, theme.PANEL))
+        self.note = None
+        if compact:
+            h.addWidget(self.view)
+        else:                                # under the preview: whose picture it shows
+            pv = QVBoxLayout()
+            pv.setSpacing(2)
+            pv.addWidget(self.view)
+            self.note = QLabel()
+            self.note.setObjectName("hint")
+            self.note.setWordWrap(True)
+            self.note.setFixedWidth(max(size + 8, 96))
+            self.note.hide()
+            pv.addWidget(self.note)
+            pv.addStretch(1)
+            h.addLayout(pv)
+        v = QHBoxLayout() if compact else QVBoxLayout()
+        b1 = QPushButton(_("Pick picture..."))
+        b1.clicked.connect(self.pick)
+        b2 = QPushButton(_("Clear"))
+        b2.clicked.connect(self.clear)
+        for b in (b1, b2):
+            if compact:
+                key = (b.text(), b.font().key(), QApplication.instance().styleSheet().__hash__())
+                if key not in _BUTTON_W:
+                    _BUTTON_W[key] = b.sizeHint().width() + 8
+                b.setMinimumWidth(_BUTTON_W[key])
+            v.addWidget(b)
+        if not compact:
+            v.addStretch(1)
+        h.addLayout(v)
+        h.addStretch(1)
+        self.show_it()
+
+    def pick(self):
+        p, _f = QFileDialog.getOpenFileName(self, _("Pick picture..."), os.path.dirname(self.path or ""), _(PICTURES))
+        if p:
+            self.path = os.path.normpath(p)
+            self.show_it()
+            if self.changed:
+                self.changed()
+
+    def clear(self):
+        self.path = None
+        self.show_it()
+        if self.changed:
+            self.changed()
+
+    def open_path(self, path, project=None):
+        """the field opened anew on `path` (a row of a list chosen): the world's own copy of it as
+        well, when the file is not on this PC (Cups > Continental, antonimus 26.11.)"""
+        self.path = self.was = path or None
+        if project is not None:
+            self.project = project
+        self.kept = world_copy(self.project, self.path, then=self._found) if self.project is not None else None
+        self.show_it()
+
+    def _found(self):
+        """the plan is read: the world's copy now, if the field still shows the picture it opened with"""
+        try:
+            if self.kept is None and self.path and self.path == self.was:
+                self.kept = world_copy(self.project, self.path)
+                if self.kept:
+                    self.show_it()
+        except RuntimeError:                 # the dialog is closed already
+            pass
+
+    def say(self, text, tip):
+        if self.note is not None:
+            self.note.setText(text)
+            self.note.setVisible(bool(text))
+        self.view.setToolTip(tip)
+
+    def show_it(self):
+        pm = pixmap(self.path, self.size)
+        if not pm and self.kept and self.path and self.path == self.was and not os.path.exists(self.path):
+            pm = pixmap(self.kept, self.size)
+            if pm:
+                self.view.setPixmap(pm)
+                self.say(_("the world's own"),
+                         _("The world's own picture. Its original file (%s) is not on this PC; Build keeps "
+                           "this picture. Pick picture... to use another one.") % self.path)
+                return
+        self.say("", "")
+        if pm:
+            self.view.setPixmap(pm)
+            self.view.setToolTip(self.path or "")
+        else:
+            self.view.setPixmap(QPixmap())
+            gone = bool(self.path) and not os.path.exists(self.path)
+            say = (_(self.empty) if not self.path else
+                   _("(not readable)") if not gone else _("(not on this PC)"))
+            tip = (_("The picture's file (%s) is not on this PC. Build keeps the world's own picture if it "
+                     "has one, else it draws one. Pick picture... to use another one.") % self.path
+                   if gone else self.path or "")
+            self.view.setText("" if self.compact else say)
+            self.view.setToolTip((tip or say) if self.compact else tip)
+            self.view.setWordWrap(True)
+
+
+class CompetitionLogoVariant(PictureField):
+    """Compact shared selector with a visible empty state, not an empty square."""
+
+    def __init__(self, mode):
+        super().__init__(None, 48, "Default", compact=True)
+        self.setToolTip(_("Emblem for dark backgrounds. Empty uses the existing logo.") if mode == "dark" else
+                        _("Emblem for light backgrounds. Empty uses the existing logo."))
+
+    def show_it(self):
+        super().show_it()
+        preview = self.view.pixmap()
+        if preview is None or preview.isNull():
+            self.view.setText(_("Default") if not self.path else
+                              _("Not on this PC") if not os.path.exists(self.path) else _("Unavailable"))
+
+
+OWN_CUP_KEYS = ("cup", "supercup", "league_cup")
+OWN_CUP_FIELDS = tuple(key + suffix for key in OWN_CUP_KEYS for suffix in ("", "_name", "_logo"))
+
+
+def own_cup_values(cups, top=True):
+    """Existing league cup fields, shared by Edit League and the domestic cups table.
+
+    Each cup is (checked, name, logo). Empty names/logos omit their recipe fields;
+    a super cup requires the national cup, and cup flags require a top division.
+    """
+    result = {}
+    national = top and cups[0][0]
+    for key, (checked, name, logo) in zip(OWN_CUP_KEYS, cups):
+        if top and checked and (key != "supercup" or national):
+            result[key] = True
+        if name.strip():
+            result[key + "_name"] = name.strip()
+        if logo:
+            result[key + "_logo"] = logo
+    return result
+
+
+def modern_conmebol(project):
+    """whether the project's world has modern CONMEBOL competitions (Cups > Continental >
+    CONMEBOL, leaguebuilder.recipe_has_modern_conmebol)"""
+    try:
+        return B.recipe_has_modern_conmebol(project.recipe)
+    except B.BuildError:
+        return False
+
+
+def continental_place_choices(items, modern=False):
+    """the competitions a place can lead to, in the order the list shows them. Classic (a world
+    without the modern CONMEBOL competitions, every world before 0.2.5): fl26world.COMPETITIONS
+    as they were, Libertadores qualifying and the classic Copa Sudamericana included (mato 08.11.:
+    a classic world keeps its Sudamericana, #154 had retired it). Modern (PR #146): phase 2 and phase 1 under
+    the Libertadores, the first stage under the Sudamericana; Libertadores qualifying and phase 3
+    are left out, phase 3 takes the eight phase-2 winners and no league's place"""
+    items = [(int(c), name) for c, name in items]
+    if not modern:
+        return [(c, name) for c, name in items if c not in fl26world.CONMEBOL_STAGE_IDS]
+    by_id = {c: (c, name) for c, name in items}
+    hidden = {4, fl26world.LIB_F3}
+    child = {fl26world.LIB_F1, fl26world.LIB_F2, fl26world.SUD_FIRST}
+    labels = {
+        fl26world.LIB_F2: "Libertadores phase 2",
+        fl26world.LIB_F1: "Libertadores phase 1",
+        fl26world.SUD_FIRST: "Copa Sudamericana first stage",
+    }
+    out, seen = [], set()
+
+    def add(c, name=None):
+        if c in seen or c in hidden or c not in by_id:
+            return
+        out.append((c, labels.get(c, name if name is not None else by_id[c][1])))
+        seen.add(c)
+
+    for c, name in items:
+        if c in hidden or c in child:
+            continue
+        add(c, name)
+        if c == 3:
+            add(fl26world.LIB_F2)
+            add(fl26world.LIB_F1)
+        elif c == 9:
+            add(fl26world.SUD_FIRST)
+
+    # Filtered lists used by the CONMEBOL association editor may omit the parent rows.
+    for c in (fl26world.LIB_F2, fl26world.LIB_F1, fl26world.SUD_FIRST):
+        add(c)
+    return out
+
+
+class EuropeTable(QWidget):
+    """a league's European places: league position -> competition, one row each, with a button
+    that removes the row. tall: the table takes the height it is given (a dialog of its own)"""
+
+    def __init__(self, places, clubs, tall=False, competitions=None, cup_winner=True,
+                 position_label="League position", modern=False, preserve_legacy=False):
+        super().__init__()
+        self.clubs = clubs
+        self.modern = modern
+        self.preserve_legacy = preserve_legacy
+        self.changed = None             # called when a place changes (the European places counter)
+        self.competitions = continental_place_choices(competitions or fl26world.COMPETITIONS, modern)
+        self.cup_winner = bool(cup_winner)
+        self.position_label = position_label
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels([_(self.position_label), _("Competition"), ""])
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Fixed)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.Fixed)
+        self.table.setColumnWidth(0, 170)
+        self.table.setColumnWidth(2, 44)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.table.setShowGrid(False)
+        if tall:
+            self.table.setMinimumHeight(240)
+        else:
+            self.table.setMinimumHeight(170)
+            self.table.setMaximumHeight(250)
+        v.addWidget(self.table, 1)
+        self.preset = QPushButton()
+        self.preset_places = TOP_FLIGHT
+        self.set_confed(None)
+        self.preset.clicked.connect(lambda: self.set_places(self.preset_places))
+        add = QPushButton(_("Add place"))
+        add.clicked.connect(self.add)
+        clr = QPushButton(_("Clear"))
+        clr.clicked.connect(lambda: self.set_places([]))
+        v.addWidget(row(add, self.preset, "stretch", clr, stretch=False))
+        self.set_places(places or [])
+
+    def _row(self, pos, comp):
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        sp = QSpinBox()
+        low = B.CUP_WINNER if self.cup_winner else 1
+        sp.setRange(min(low, int(pos)) if self.preserve_legacy else low,
+                    max(self.clubs, int(pos), 1) if self.preserve_legacy else max(self.clubs, 1))
+        if self.cup_winner:
+            if sp.minimum() == B.CUP_WINNER:
+                sp.setSpecialValueText(_("Cup winner"))
+            sp.setToolTip(_("The league position, or Cup winner (below 1): the winner of the country's cup. "
+                            "When the winner already has a continental place, the place cascades to the "
+                            "next eligible club of the same domestic source."))
+        else:
+            sp.setToolTip(_("The association rank used as a dynamic domestic source; it is not a team ID.")
+                          if self.position_label == "Association rank" else _("League position"))
+        sp.setValue(int(pos) if self.preserve_legacy else min(max(int(pos), low), max(self.clubs, 1)))
+        cb = QComboBox()
+        for c, name in self.competitions:
+            cb.addItem(_(name), c)
+        i = cb.findData(int(comp))
+        if i < 0:
+            # a place the list does not offer (Libertadores qualifying with the modern CONMEBOL
+            # competitions on) is shown as it is, so OK keeps it: it became the first entry, a
+            # Champions League place, without a word (review of #146). Build says what is wrong
+            name = dict(fl26world.COMPETITIONS).get(int(comp))
+            cb.addItem(_(name) if name else _("Competition %d") % int(comp), int(comp))
+            i = cb.count() - 1
+            if self.preserve_legacy:
+                # Keep a legacy destination selected and serializable, but do not offer
+                # it for a new assignment (including switching away and back in this row).
+                cb.model().item(i).setEnabled(False)
+                cb.setToolTip(_("Stored destination is retained, but unavailable for new assignments in this mode."))
+        cb.setCurrentIndex(i)
+        x = QPushButton("✕")
+        x.setToolTip(_("Remove this place"))
+        x.setFixedWidth(34)
+        x.clicked.connect(lambda _c=False, b=x: self.remove_row(b))
+        self.table.setCellWidget(r, 0, sp)
+        self.table.setCellWidget(r, 1, cb)
+        self.table.setCellWidget(r, 2, x)
+        cb.currentIndexChanged.connect(lambda *_a: self._changed())
+        sp.valueChanged.connect(lambda *_a: self._changed())
+        self._changed()
+
+    def _changed(self):
+        if self.changed:
+            self.changed()
+
+    def remove_row(self, button):
+        for r in range(self.table.rowCount()):
+            if self.table.cellWidget(r, 2) is button:
+                self.table.removeRow(r)
+                self._changed()
+                return
+
+    def set_places(self, places):
+        self.table.setRowCount(0)
+        # by position, the cup winner's place last
+        for pos, comp in sorted(places, key=lambda e: (int(e[0]) == B.CUP_WINNER, int(e[0]))):
+            self._row(pos, comp)
+        self._changed()
+
+    def add(self):
+        taken = {p for p, _c in self.places()}
+        if self.preserve_legacy:
+            available = [p for p in range(1, self.clubs + 1) if p not in taken]
+            if self.cup_winner and 0 not in taken:
+                available.append(0)
+            if available and self.competitions:
+                self._row(available[0], self.competitions[0][0])
+            return
+        pos = next((k for k in range(1, self.clubs + 1) if k not in taken), 1)
+        self._row(pos, 1 if pos > 1 else 0)
+
+    def remove(self):
+        rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()}, reverse=True)
+        if not rows and self.table.rowCount():
+            rows = [self.table.currentRow() if self.table.currentRow() >= 0 else self.table.rowCount() - 1]
+        for r in rows:
+            self.table.removeRow(r)
+
+    def set_clubs(self, n):
+        """the league's club count changed: positions go up to it"""
+        self.clubs = n
+        for r in range(self.table.rowCount()):
+            self.table.cellWidget(r, 0).setMaximum(max(n, 1))
+
+    def set_confed(self, conf):
+        """the country changed: the preset follows its confederation. The modern CONMEBOL
+        competitions are set place by place: a South American league then has no preset (the
+        classic one sends 4th to Libertadores qualifying, which they do not have)"""
+        label, tip, self.preset_places = PRESETS.get(conf, UEFA_PRESET)
+        self.preset.setText(_(label))
+        self.preset.setToolTip(_(tip))
+        self.preset.setVisible(not (self.modern and conf == 4))
+
+    def set_top(self, top):
+        self.preset.setEnabled(top)
+
+    def places(self):
+        return [[self.table.cellWidget(r, 0).value(), self.table.cellWidget(r, 1).currentData()]
+                for r in range(self.table.rowCount())]
+
+
+class Dialog(QDialog):
+    help = ""          # English; a "?" left of the OK button says what the dialog is for
+
+    def __init__(self, parent, title):
+        super().__init__(parent)
+        self.title_en = title
+        self.setWindowTitle(_(title))
+        # The form scrolls: the League dialog is taller than a 768-line screen, or a 1080 one at
+        # 125 % scaling, and a dialog Qt cannot fit is placed with its top above the screen --
+        # Name and Country out of reach, no scroll wheel (Alikhaled_727, 0.1.3).
+        self.body = QWidget()
+        self.form = QFormLayout(self.body)
+        self.form.setLabelAlignment(Qt.AlignRight)
+        self.form.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QScrollArea.NoFrame)
+        self.scroll.setWidget(self.body)
+        self.v = QVBoxLayout(self)
+        self.v.addWidget(self.scroll, 1)
+
+    def fit(self):
+        """size the dialog to its form, but never taller or wider than the screen it opens on"""
+        if self.form.rowCount() == 0:
+            self.scroll.hide()
+            return
+        screen = self.screen() or QApplication.primaryScreen()
+        room = screen.availableGeometry()
+        want = self.body.sizeHint()
+        bar = self.scroll.verticalScrollBar().sizeHint().width()
+        other = self.sizeHint().height() - self.scroll.sizeHint().height()
+        h = min(want.height() + other + 4, int(room.height() * 0.9))
+        w = min(max(self.sizeHint().width(), want.width() + bar + 24), int(room.width() * 0.95))
+        self.resize(w, h)
+        if self.parentWidget():
+            c = self.parentWidget().window().frameGeometry().center()
+        else:
+            c = room.center()
+        x = max(room.left(), min(c.x() - w // 2, room.right() - w))
+        y = max(room.top() + 30, min(c.y() - h // 2, room.bottom() - h))
+        QWidget.move(self, x, y)       # not self.move: UefaRankDialog and LeagueOrderDialog have a move(d) of their own
+
+    def finish(self):
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText(_("OK"))
+        bb.button(QDialogButtonBox.Cancel).setText(_("Cancel"))
+        bb.accepted.connect(self.ok)
+        bb.rejected.connect(self.reject)
+        self.add_buttons(bb)
+        self.fit()
+        # B478 (15.11.2026): no theme.dark_title_bar(self) here. Asked before the dialog is shown,
+        # winId() made the page under it and all its parents native windows, the glow of a
+        # button (anim._Glow) became a window of its own over the button and took its clicks:
+        # after a club was opened, BUILD AND INSTALL did nothing until the program was started
+        # again. The dark bar comes when the dialog is shown (theme: the Show of every QDialog)
+        return self.exec() == QDialog.Accepted
+
+    def add_buttons(self, bb):
+        if self.help:
+            self.v.addWidget(row(helpmark(self.help, self.title_en), "stretch", bb, stretch=False))
+        else:
+            self.v.addWidget(bb)
+
+    def ok(self):
+        self.accept()
+
+
+class LongBox(Dialog):
+    """a message with a list too long for a QMessageBox: the text scrolls, the buttons stay on the
+    screen. antonimus_ 27.11.2026 (0.4.1c): GigaPack 1.0 with ~160 leagues taken out -- the Build's
+    "would break the careers" box listed leagues, cups, clubs and players, grew taller than the
+    screen, and "Retire these and go on" sat under its bottom edge. yes: the accept button's text
+    (with Cancel), or None for a box with OK only. Enter presses yes (or OK), Esc is Cancel."""
+
+    def __init__(self, parent, title, text, yes=None):
+        super().__init__(parent, title)
+        self.yes = yes
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        label.setMinimumWidth(560)
+        self.form.addRow(label)
+
+    def ask(self):
+        bb = QDialogButtonBox()
+        if self.yes:
+            go = bb.addButton(self.yes, QDialogButtonBox.AcceptRole)
+            bb.addButton(QDialogButtonBox.Cancel).setText(_("Cancel"))
+        else:
+            go = bb.addButton(QDialogButtonBox.Ok)
+            go.setText(_("OK"))
+        go.setDefault(True)
+        QTimer.singleShot(0, go.setFocus)   # once shown: before, the scroll area takes the focus
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        self.add_buttons(bb)
+        self.fit()
+        return self.exec() == QDialog.Accepted
+
+
+def changed_players(c, newlife):
+    """the players of a club changed by hand, for the Players changed column. A club from the
+    NewLife Database (its league's, or a club of the game that took its squad) has every player
+    of its squad among its edits; there only an edit with something the release does not set
+    counts, as on Update my leagues. Risto 05.11.: "40 players changed" on a club nobody touched,
+    the whole squad of a Worldpack club."""
+    ed = (c or {}).get("edits") or {}
+    if newlife or (c or {}).get("newlife_game"):
+        # (issuperset: no set made per player; 135,000 players in the big world, on every refresh)
+        release = _RELEASE.issuperset
+        return sum(1 for ch in ed.values() if isinstance(ch, dict) and not release(ch))
+    return len(ed)
+
+
+_RELEASE = frozenset(N.RELEASE_FIELDS)
+
+
+def tier_of(project, up, seen=()):
+    """the division a league below `up` becomes: 1 at the top, the game's own leagues by
+    their rank field, new ones by following their chain up"""
+    if up in (None, ""):
+        return 1
+    if isinstance(up, int):
+        t = project.parent_tiers.get(up)
+        return t + 1 if t else None
+    if up in seen:
+        return None
+    for x in project.recipe["leagues"]:
+        if x["name"] == up:
+            t = tier_of(project, x.get("above"), seen + (up,))
+            return t + 1 if t else None
+    return None
+
+
+class LeagueDialog(Dialog):
+    """one new league: name, country, clubs, format, division, logo"""
+    help = ("Everything about one new league:\n"
+            "- Clubs: how many. They are made for you, with full squads and a manager.\n"
+            "- Format: everyone plays everyone 1 or more times; or a Scottish split (after the first rounds "
+            "the table splits into a top and a bottom group); or Apertura and Clausura (two short tournaments "
+            "a season, then playoffs).\n"
+            "- Division: the league one level up. (top division) = the best league of its country. Up / down "
+            "is how many clubs go up and down between the two.\n"
+            "- Season: August to May, or February to December like Brazil or Japan.\n"
+            "- Cup, Super cup, League cup: the country's cups, for a top division only.\n"
+            "- Formation: how the league's clubs line up.\n"
+            "- Europe: which table positions go to which continental competition (top division only).")
+
+    def __init__(self, parent, project, league=None, title="League", new=None):
+        super().__init__(parent, title)
+        self.project = project
+        L = dict(league or new or {"clubs": 12, "legs": 2})
+        self.league, self.orig = L, league
+        self.name = QLineEdit(L.get("name", ""))
+        self.form.addRow(_("Name"), self.name)
+        # _jibibi01 26.11.2026: a 48-character name was blank in Kick Off's list, and only Check said so
+        self.name_length = hint("")
+        self.form.addRow("", self.name_length)
+        self.name.textChanged.connect(self.name_length_state)
+        self.country = QComboBox()
+        self.country.setEditable(True)
+        for label, _n in B.country_choices(project.countries):
+            self.country.addItem(label)
+        self.country.setCurrentText(L.get("country", ""))
+        self.country.setInsertPolicy(QComboBox.NoInsert)
+        self.country.completer().setFilterMode(Qt.MatchContains)      # "korea" finds both
+        self.form.addRow(_("Country"), self.country)
+        self.clubs = QSpinBox()
+        self.clubs.setRange(1 if L.get("others") else B.CLUBS_MIN, B.OTHERS_MAX if L.get("others") else B.CLUBS_MAX)
+        self.clubs.setValue(L.get("clubs", 12))
+        self.form.addRow(_("Clubs"), self.clubs)
+        self.form.addRow("", hint(_("up to 28 clubs meet up to 4 times (54 rounds at most); 29 to 32 clubs "
+                                    "meet once")))
+        self.others = QComboBox()
+        self.others.addItem(_("(no -- a league)"), None)
+        for k, t in others_labels().items():
+            self.others.addItem(t, k)
+        self.others.setCurrentIndex(max(0, self.others.findData(L.get("others"))))
+        self.form.addRow(_("Clubs in no league"), row(self.others, helpmark(
+            "For one club, or a few, without a league around them: say only BATE Borisov from Belarus. They "
+            "go in the game's Other ... teams in Select Team, where the game keeps its own clubs that play in "
+            "no league (Dynamo Kyiv, Wydad Casablanca ...). They get names, crests, kits, a manager and players "
+            "like any new club; the name above is only how Mod Studio lists them.")))
+        self.form.addRow("", hint(_("one club or a few without a league: they go in the game's Other ... teams, "
+                                    "next to its own clubs that play in no league; 1 to %d clubs") % B.OTHERS_MAX))
+        # B167: Cup mode fills the Champions League's last places from Other European teams
+        self.others_cupmode = hint(_("Cup mode can put these clubs in the Champions League: it fills the "
+                                     "last places from Other European teams. For small clubs, choose "
+                                     "Classic Teams."))
+        self.form.addRow("", self.others_cupmode)
+
+        sp = L.get("split") or {}
+        self.rr = QRadioButton(_("everyone plays everyone, times:"))
+        self.split = QRadioButton(_("splits in two (Scottish style)"))
+        g = QButtonGroup(self)
+        g.addButton(self.rr)
+        g.addButton(self.split)
+        self.ap = QRadioButton(_("Apertura and Clausura, then playoffs of:"))
+        g.addButton(self.ap)
+        (self.ap if L.get("apertura") else self.split if sp else self.rr).setChecked(True)
+        self.legs = QSpinBox()
+        self.legs.setRange(1, B.LEGS_MAX)
+        self.legs.setValue(L.get("legs", 2))
+        self.form.addRow(_("Format"), row(self.rr, self.legs))
+        self.slegs = QSpinBox()
+        self.slegs.setRange(1, B.LEGS_MAX)
+        self.slegs.setValue(sp.get("legs", 2))
+        self.groups = QLineEdit("/".join(map(str, sp.get("groups", []))) or "6/6")
+        self.groups.setFixedWidth(70)
+        self.glegs = QSpinBox()
+        self.glegs.setRange(1, B.LEGS_MAX)
+        gl = sp.get("group_legs", 2)
+        self.glegs_list = gl if isinstance(gl, list) else None     # each group's own (a recipe's), kept unless changed
+        self.glegs.setValue(max(gl) if isinstance(gl, list) else gl)
+        self.form.addRow("", self.split)
+        self.form.addRow("", row(QLabel(_("first")), self.slegs, QLabel(_("x, then groups")), self.groups,
+                                 self.glegs, QLabel("x")))
+        self.po = QComboBox()
+        for n, t in ((8, _("8 clubs")), (4, _("4 clubs")), (0, _("no playoffs"))):
+            self.po.addItem(t, n)
+        ap = L.get("apertura")
+        self.po.setCurrentIndex(max(0, self.po.findData(int(ap.get("playoff", 8)) if isinstance(ap, dict) else 8)))
+        self.form.addRow("", row(self.ap, self.po))
+        self.form.addRow("", hint(_("two tournaments a season, September to early January and January to May, "
+                                    "everyone meeting once in each and starting from zero points; the whole "
+                                    "season's table decides promotion and relegation. 18 clubs at most")))
+        # 0.2.4 (Vicentico, mato 18.10.): the two formats with the most open reports say so
+        exp = hint(_("Experimental: the split and Apertura and Clausura work, but still have more bugs than "
+                     "everyone plays everyone, the fully tested format. Report what you find."))
+        exp.setStyleSheet("color: %s" % theme.WARN)
+        self.form.addRow("", exp)
+
+        self.above = QComboBox()
+        self.above.addItem(_("(top division)"), None)
+        # a league another league already sits under says so: picking it makes the two groups of
+        # one division (GitHub #98: three Serie C groups under Serie B), fl26chain moves them
+        taken = {}
+        for x in project.recipe["leagues"]:
+            a = x.get("above")
+            if x is not league and a not in (None, ""):
+                taken.setdefault(int(a) if isinstance(a, str) and a.isdigit() else a, x["name"])
+
+        def add(text, data):
+            self.above.addItem(text if data not in taken else "%s  -- %s" % (text, _("under it: %s") % taken[data]),
+                               data)
+        for x in project.recipe["leagues"]:
+            if x is not league and not x.get("others"):
+                add(x["name"], x["name"])
+        # two clubs of each: a patch that put another country in a slot keeps the slot's old name
+        # in the tables (LaraCroft, 10.10.: Greece in Smoke Patch's "Switzerland" slot read as a
+        # second Switzerland); the clubs say which league it really is
+        clubs_of = {g[0]: g[3] for g in project.game_lgs}
+        for r, n in project.parents:
+            two = [project.game_cl.get(t, ("",))[0]
+                   for t in clubs_of.get(getattr(project, "split_of", {}).get(r, r), [])[:2]]
+            two = ", ".join(c for c in two if c)
+            add("%s  [%d]%s" % (n, r, "  (%s ...)" % two if two else ""), r)
+        cur = L.get("above")
+        i = self.above.findData(int(cur) if isinstance(cur, str) and cur.isdigit() else cur)
+        self.above.setCurrentIndex(max(0, i))
+        self.tier_lab = QLabel("")
+        self.form.addRow(_("Division"), row(self.above, self.tier_lab))
+        self.form.addRow("", hint(_("the league one division up: one of the game's, or one of your new leagues "
+                                    "(they are at the top of the list -- add the higher one first)")))
+        self.form.addRow("", hint(_("Two or more leagues under the same league are groups of one division, like "
+                                    "three Serie C groups under Serie B: the league above sends down what the "
+                                    "groups send up, and every group keeps its size. Name them so they read as "
+                                    "groups (Serie C Girone A, B, C).")))
+        self.above.currentIndexChanged.connect(lambda _i: self.show_tier())
+        self.show_tier()
+        self.exhibition = QCheckBox(_("Exhibition only -- not in Master League"))
+        self.exhibition.setChecked(bool(L.get("exhibition")))
+        self.form.addRow("", helped(self.exhibition, "On: the league is only for Kick Off and exhibition matches "
+                                    "(legends, a historic season ...). Its clubs never play a Master League "
+                                    "season, so it has no division above or below, no cups and no European "
+                                    "places."))
+        self.form.addRow("", hint(_("for Kick Off and exhibition matches: a historical league, legends ... Its "
+                                    "clubs never play a Master League season. It stands alone: no division "
+                                    "above or below, no European places, no cups")))
+        self.season = QComboBox()
+        for k, t in (("august", _("August to May")), ("calendar", _("February to December"))):
+            self.season.addItem(t, k)
+        self.season.setCurrentIndex(max(0, self.season.findData(str(L.get("season") or "august"))))
+        self.form.addRow(_("Season"), self.season)
+        self.form.addRow("", hint(_("a top division of a new country: February to December plays like Brazil, Japan or "
+                                    "Saudi Arabia, clubs going up and down at New Year; the divisions "
+                                    "below it follow it. Not with a split, Apertura/Clausura or a league cup "
+                                    "yet")))
+        self.form.addRow("", hint(_("Careful: the game has one team list for Kick Off and Master League, so its "
+                                    "clubs still show when you pick your club for a new career. Do not start a "
+                                    "career with one: its league never plays.")))
+        self.exchange = QSpinBox()
+        self.exchange.setRange(0, 6)
+        self.exchange.setValue(L.get("exchange", 3))
+        self.form.addRow(_("Up / down"), row(self.exchange, QLabel(_("clubs, with the league above"))))
+        self.relegate = QSpinBox()
+        self.relegate.setRange(0, 12)
+        self.relegate.setSpecialValueText(_("shared out"))
+        self.relegate.setValue(int(L.get("relegate") or 0))
+        self.form.addRow(_("Sends down"), row(self.relegate, QLabel(_("clubs, to the groups below it"))))
+        self.form.addRow("", hint(_("Only for one of several leagues with groups below them (three Serie C groups "
+                                    "over nine Serie D groups): how many clubs this one sends down. Shared out: "
+                                    "what the groups send up, split evenly.")))
+        po = L.get("playoff") if isinstance(L.get("playoff"), dict) else {}
+        self.promo_kind = QComboBox()
+        for k, t in (("", _("none")), ("places", _("places, for the last place up")),
+                     ("tie", _("against the league above"))):
+            self.promo_kind.addItem(t, k)
+        self.promo_kind.setCurrentIndex(max(0, self.promo_kind.findData(
+            "tie" if po.get("tie") else "places" if po.get("places") else "")))
+        self.promo_from, self.promo_to = QSpinBox(), QSpinBox()
+        places = po.get("places") or [3, 6]
+        for w, v in ((self.promo_from, places[0]), (self.promo_to, places[-1])):
+            w.setRange(1, B.CLUBS_MAX)
+            w.setValue(int(v))
+        self.promo_with = QLineEdit(", ".join(str(x) for x in po.get("with") or []))
+        self.promo_with.setPlaceholderText(_("and the same places of groups (names)"))
+        # wide enough for its own placeholder in every language (beta chat 17.11.: "and the same p...")
+        self.promo_with.setMinimumWidth(
+            self.promo_with.fontMetrics().horizontalAdvance(self.promo_with.placeholderText()) + 28)
+        self.promo_with.setToolTip(self.promo_with.placeholderText())
+        self.form.addRow(_("Play-off"), row(self.promo_kind, self.promo_from, QLabel("-"), self.promo_to,
+                                            self.promo_with))
+        self.form.addRow("", hint(_("A knockout after the last round for a place in the league above. Places: "
+                                    "the clubs from the first to the last place play for the place of the last "
+                                    "club going up (3 to 6 with 3 up, as the EFL); with other groups named, "
+                                    "their same places play too (group winners for one place). Against the "
+                                    "league above: its first club going down plays this league's last club "
+                                    "going up (16th v 3rd).")))
+
+        def promo_state(_i=None):
+            k = self.promo_kind.currentData()
+            for w in (self.promo_from, self.promo_to, self.promo_with):
+                w.setEnabled(k == "places")
+        self.promo_kind.currentIndexChanged.connect(promo_state)
+        promo_state()
+        self.logo = PictureField(L.get("logo"), kept=built_logo(project, league), project=project)
+        self.form.addRow(_("Logo"), self.logo)
+        self.flag = PictureField(L.get("flag"), 72, "(the game's own)", project=project)
+        self.flag.setToolTip(_("Your own picture of the country's flag. It replaces the game's flag of that "
+                               "country everywhere (Select Team, players' nationality) while the world is on; "
+                               "leave it empty to keep the game's own."))
+        self.form.addRow(_("Country flag"), self.flag)
+        self.cup = QCheckBox(_("National cup"))
+        self.cup.setChecked(bool(L.get("cup")))
+        self.cup_name = QLineEdit(L.get("cup_name", ""))
+        self.cup_name.setPlaceholderText(_("(the league's name + Cup)"))
+        self.form.addRow(_("Cup"), row(self.cup, self.cup_name, helpmark(
+            "A knockout cup like the FA Cup for the clubs of this league and the division below it, played "
+            "inside the country's season. Any number of clubs works: when the field is not 16, 32 ..., some clubs get a "
+            "bye into the next round. Top division only. Empty name = the league's name + Cup.")))
+        self.supercup = QCheckBox(_("Super cup (champion v cup winner)"))
+        self.supercup.setChecked(bool(L.get("supercup")))
+        self.supercup_name = QLineEdit(L.get("supercup_name", ""))
+        self.supercup_name.setPlaceholderText(_("(the league's name + Super Cup)"))
+        self.form.addRow("", row(helped(self.supercup, "One match shortly before the season: the league champion against the "
+                                        "cup winner. It needs the national cup."), self.supercup_name))
+        self.cup.toggled.connect(lambda on: self.supercup.setEnabled(on and self.cup.isEnabled()))
+        self.cup_join = QCheckBox(_("Its best clubs play the country's cup too"))
+        self.cup_join.setChecked(bool(L.get("cup_join")))
+        self.form.addRow("", helped(self.cup_join,
+            "For a third division under the game's second one, like National under Ligue 2: the game's cup "
+            "takes its two divisions and the first clubs of this league, up to 44 clubs in all, as the real "
+            "Coupe de France takes the lower leagues. Start a new career after the Build."))
+        self.fl27 = is_27(getattr(getattr(project, "app", None), "game", None))
+        if self.fl27:
+            self.form.addRow("", hint(_("FL 2027: a third division of a new country too -- its first clubs join "
+                                        "the national cup of the two divisions above it, up to 44 clubs")))
+        self.form.addRow("", hint(_("a top division of a new country: a national cup for it and the division "
+                                    "below, any number of clubs (byes when the field is not 16, 32 ...)")))
+        self.lcup = QCheckBox(_("League cup"))
+        self.lcup.setChecked(bool(L.get("league_cup")))
+        self.lcup_name = QLineEdit(L.get("league_cup_name", ""))
+        self.lcup_name.setPlaceholderText(_("(the league's name + League Cup)"))
+        self.form.addRow("", row(self.lcup, self.lcup_name, helpmark(
+            "A second knockout cup, like England's Carabao Cup: this league and the one below it, up to 44 "
+            "clubs, one match a round from late August to mid-March (a calendar-year league: September to "
+            "December), the semi-final and the final too. "
+            "The draw is random; when the field is not 16, 32 ... the clubs of this league get the byes and "
+            "start in the second round. Top division only.")))
+        self.form.addRow("", hint(_("a single-match knockout of this division and the one below (up to 44 clubs), "
+                                    "late August to mid-March (a calendar-year league: September to December); "
+                                    "this division's clubs get the byes")))
+        # request #4 (06.11., FL 2027 only): a third cup for a lower division, its cups' own days and
+        # a new country's third division in its national cup (self.fl27 above)
+        self.trophy = QCheckBox(_("Third cup (like the EFL Trophy)"))
+        self.trophy.setChecked(bool(L.get("trophy")))
+        self.trophy_name = QLineEdit(L.get("trophy_name", ""))
+        self.trophy_name.setPlaceholderText(_("(the league's name + Trophy)"))
+        self.form.addRow("", row(self.trophy, self.trophy_name, helpmark(
+            "A third knockout cup for the lower divisions, like the EFL Trophy, the FA Trophy or the Copa "
+            "RFEF: this division and the one below it, up to 44 clubs, one match a round from October to a "
+            "final in April, on Tuesdays clear of the league cup and the country's cup. This division's "
+            "clubs get the byes. For a division below the top one, August to May; FL 2027 only.")))
+        self.lcup_days = QLineEdit(days_text(L.get("league_cup_days")))
+        self.trophy_days = QLineEdit(days_text(L.get("trophy_days")))
+        for w, d in ((self.lcup_days, B.LEAGUE_KO_DAYS), (self.trophy_days, B.TROPHY_DAYS)):
+            w.setPlaceholderText(days_text([B.day_md(x) for x in d]))
+        self.form.addRow(_("Cup days"), row(QLabel(_("League cup")), self.lcup_days, QLabel(_("Third cup")),
+                                            self.trophy_days, helpmark(
+            "Your own dates for the league cup or the third cup, day.month: six of them, for the first, second "
+            "and third round, the quarter-final, the semi-final and the final, in the season's order, three "
+            "days apart at least. A smaller field skips the first rounds. Not on a European night or next to a "
+            "round of the country's cup. Empty = the dates shown. FL 2027 only.")))
+        self.fl27_note = hint(_("The third cup, the cups' own days and a third division of a new country in its "
+                                "national cup are new in FL 2027; FL26 keeps its cups as they are."))
+        self.form.addRow("", self.fl27_note)
+        self.cup_logo = PictureField(L.get("cup_logo"), 48, project=project)
+        self.supercup_logo = PictureField(L.get("supercup_logo"), 48, project=project)
+        self.lcup_logo = PictureField(L.get("league_cup_logo"), 48, project=project)
+        self.trophy_logo = PictureField(L.get("trophy_logo"), 48, project=project)
+        self.po_logo = PictureField(L.get("playoff_logo"), 48, project=project)
+        self.form.addRow(_("Cup logos"), row(QLabel(_("Cup")), self.cup_logo, QLabel(_("Super cup")),
+                                             self.supercup_logo, QLabel(_("League cup")), self.lcup_logo,
+                                             QLabel(_("Third cup")), self.trophy_logo,
+                                             QLabel(_("Playoffs")), self.po_logo))
+        from ..pitch import FormationPick
+        self.formation = FormationPick(project.formations(), L.get("formation", ""))
+        self.formation.pitch.setFixedHeight(190)
+        self.form.addRow(_("Formation"), self.formation)
+        self.form.addRow("", hint(_("how the league's clubs line up: a copy of the tactics of a club of the "
+                                    "game with that formation; a club can have its own (Edit club)")))
+        self.europe = EuropeTable(L.get("europe"), self.clubs.value(), modern=modern_conmebol(project))
+        self.form.addRow(_("Europe"), self.europe)
+        self.form.addRow("", hint(_("league position -> European competition, for a top division; "
+                                    "leave it empty for lower tiers. The country's cup winner: take the "
+                                    "position below 1 (it shows Cup winner)")))
+        self.clubs.valueChanged.connect(self.europe.set_clubs)
+        self.above.currentIndexChanged.connect(lambda _i: self.europe.set_top(self.above.currentData() is None))
+        self.europe.set_top(self.above.currentData() is None)
+        self.above.currentIndexChanged.connect(lambda _i: self.cup.setEnabled(self.above.currentData() is None))
+        self.cup.setEnabled(self.above.currentData() is None)
+        self.above.currentIndexChanged.connect(lambda _i: self.lcup.setEnabled(self.above.currentData() is None))
+        self.lcup.setEnabled(self.above.currentData() is None)
+        self.above.currentIndexChanged.connect(
+            lambda _i: self.supercup.setEnabled(self.cup.isEnabled() and self.cup.isChecked()))
+        self.supercup.setEnabled(self.cup.isEnabled() and self.cup.isChecked())
+        self.above.currentIndexChanged.connect(lambda _i: self.cup_join.setEnabled(self.joins_cup()))
+        self.cup_join.setEnabled(self.joins_cup())
+        self.above.currentIndexChanged.connect(lambda _i: self.new_cups_state())
+        self.lcup.toggled.connect(lambda _on: self.new_cups_state())
+        self.trophy.toggled.connect(lambda _on: self.new_cups_state())
+        self.above.currentIndexChanged.connect(lambda _i: self.season_follows())
+        self.europe.set_confed(project.confeds.get(self.country_name()))
+        self.country.currentTextChanged.connect(
+            lambda t: self.europe.set_confed(project.confeds.get(B.country_of(t, project.countries))))
+        self.exhibition.toggled.connect(lambda _on: self.exhibition_state())
+        self.others.currentIndexChanged.connect(lambda _i: self.exhibition_state())
+        self.exhibition_state()
+
+    def new_cups_state(self):
+        """the third cup is a lower division's, the cups' days need their cup; all FL 2027's"""
+        loose = self.exhibition.isChecked() or self.is_others()
+        low = self.above.currentData() is not None and not loose
+        self.trophy.setEnabled(self.fl27 and low)
+        self.trophy_name.setEnabled(self.fl27 and low)
+        self.trophy_days.setEnabled(self.fl27 and low and self.trophy.isChecked())
+        self.lcup_days.setEnabled(self.fl27 and self.lcup.isEnabled() and self.lcup.isChecked())
+        self.trophy_logo.setEnabled(not loose)
+        self.form.setRowVisible(self.fl27_note, not self.fl27)
+
+    def is_others(self):
+        return self.others.currentData() is not None
+
+    def season_follows(self):
+        """the season box of a division below another shows the season it really gets, the one of
+        the league above: a division under the Saudi Pro League or the J1 League plays February
+        to December with it (GitHub #86), whatever the box said before"""
+        top = self.above.currentData() is None
+        self.season.setEnabled(top and not self.exhibition.isChecked() and not self.is_others())
+        if top:
+            own = str(self.league.get("season") or "august")
+        else:
+            own = "calendar" if self.follows_calendar(self.above.currentData(), set()) else "august"
+        self.season.setCurrentIndex(max(0, self.season.findData(own)))
+
+    def follows_calendar(self, up, seen):
+        if isinstance(up, int):
+            return up in getattr(self.project, "calendar_parents", set())                 and up not in B.august_leagues(self.project.recipe)
+        x = next((x for x in self.project.recipe["leagues"] if x["name"] == up), None)
+        if x is None or up in seen:
+            return False
+        seen.add(up)
+        if x.get("above") in (None, ""):
+            return str(x.get("season") or "") == "calendar"
+        a = x["above"]
+        return self.follows_calendar(int(a) if isinstance(a, str) and a.isdigit() else a, seen)
+
+    def country_name(self):
+        """the game's name of the country picked or typed ("South Korea" -> "Republic of Korea")"""
+        return B.country_of(self.country.currentText(), self.project.countries)
+
+    def name_length_state(self, *_a):
+        """how many characters of the name Kick Off's league list shows (B.LONGEST_NAME); clubs in no
+        league have no list of their own, so nothing is said for them"""
+        n = len(self.name.text().strip())
+        long = n > B.LONGEST_NAME
+        self.name_length.setText((_("%d characters: Kick Off shows at most %d, a longer name is blank there")
+                                  if long else _("%d of %d characters")) % (n, B.LONGEST_NAME))
+        self.name_length.setProperty("state", "err" if long else "")
+        self.name_length.style().unpolish(self.name_length)
+        self.name_length.style().polish(self.name_length)
+        self.form.setRowVisible(self.name_length, not self.is_others())
+
+    def exhibition_state(self):
+        """an exhibition league stands alone: the division, the cups, Europe and a split go grey;
+        clubs in no league have none of a league's things at all"""
+        loose = self.is_others()
+        if loose:
+            self.exhibition.setChecked(False)
+        self.name_length_state()
+        self.form.setRowVisible(self.others_cupmode, self.others.currentData() == "europe")
+        for w in (self.exhibition, self.rr, self.legs, self.slegs, self.groups, self.glegs, self.exchange,
+                  self.relegate, self.promo_kind, self.logo, self.cup_name, self.supercup_name, self.lcup_name, self.cup_logo, self.supercup_logo,
+                  self.lcup_logo, self.po_logo):
+            w.setEnabled(not loose)
+        n = self.clubs.value()
+        self.clubs.setRange(1 if loose else B.CLUBS_MIN, B.OTHERS_MAX if loose else B.CLUBS_MAX)
+        self.clubs.setValue(n)
+        on = self.exhibition.isChecked() or loose
+        if on:
+            self.above.setCurrentIndex(0)
+            self.rr.setChecked(True)
+        top = self.above.currentData() is None
+        self.above.setEnabled(not on)
+        self.split.setEnabled(not on)
+        self.ap.setEnabled(not on)
+        self.po.setEnabled(not on)
+        self.europe.setEnabled(not on)
+        self.cup.setEnabled(top and not on)
+        self.lcup.setEnabled(top and not on)
+        self.supercup.setEnabled(top and not on and self.cup.isChecked())
+        self.new_cups_state()
+        self.season_follows()
+
+    def ok(self):
+        L = self.league
+        L["name"] = self.name.text().strip()
+        L["country"] = self.country_name()
+        L["clubs"] = self.clubs.value()
+        old_ap = L.pop("apertura", None)
+        if self.ap.isChecked():
+            L.pop("split", None)
+            L["apertura"] = {"playoff": self.po.currentData()}
+            if isinstance(old_ap, dict) and old_ap.get("legs", 1) != 1:
+                L["apertura"]["legs"] = old_ap["legs"]
+            L["legs"] = self.legs.value()
+        elif self.split.isChecked():
+            try:
+                groups = [int(x) for x in self.groups.text().replace(",", "/").split("/") if x.strip()]
+            except ValueError:
+                error(self, "League", _("Clubs, times and groups must be numbers."))
+                return
+            gl = self.glegs.value()
+            if self.glegs_list and len(self.glegs_list) == len(groups) and max(self.glegs_list) == gl:
+                gl = list(self.glegs_list)
+            L["split"] = {"legs": self.slegs.value(), "groups": groups, "group_legs": gl}
+            L["legs"] = self.slegs.value()
+        else:
+            L.pop("split", None)
+            L["legs"] = self.legs.value()
+        if not self.is_others() and not L.get("split") and not L.get("apertura")                 and L["legs"] > B.max_legs(L["clubs"]):
+            # #7 (06.11.): the round list holds 54 rounds the game was seen to play (B.ROUNDS_MAX)
+            error(self, "League", _("%d clubs meet %d times at most: a league plays %d rounds at most.")
+                  % (L["clubs"], B.max_legs(L["clubs"]), B.ROUNDS_MAX))
+            return
+        L["exchange"] = self.exchange.value()
+        same = [x for x in self.project.recipe["leagues"] if x is not self.orig and self.above.currentData() is not None
+                and x.get("above") == self.above.currentData()]
+        if not L["exchange"] and self.above.currentData() is not None and not same:
+            error(self, "League", _("Only a group of a division can send no club up: set Up / down to 1 or more."))
+            return
+        if self.relegate.value():
+            L["relegate"] = self.relegate.value()
+        else:
+            L.pop("relegate", None)
+        k = self.promo_kind.currentData()
+        if k and self.above.currentData() is not None:
+            if k == "tie":
+                L["playoff"] = {"tie": True}
+            else:
+                if self.promo_from.value() > self.promo_to.value():
+                    error(self, "League", _("Play-off: the first place is after the last."))
+                    return
+                L["playoff"] = {"places": [self.promo_from.value(), self.promo_to.value()]}
+                w = [x.strip() for x in self.promo_with.text().split(",") if x.strip()]
+                if w:
+                    L["playoff"]["with"] = w
+        else:
+            L.pop("playoff", None)
+        cups = own_cup_values([
+            (self.cup.isChecked(), self.cup_name.text(), self.cup_logo.path),
+            (self.supercup.isChecked(), self.supercup_name.text(), self.supercup_logo.path),
+            (self.lcup.isChecked(), self.lcup_name.text(), self.lcup_logo.path),
+        ], top=self.above.currentData() is None)
+        for key in OWN_CUP_FIELDS:
+            L.pop(key, None)
+        L.update(cups)
+        if self.cup_join.isChecked() and self.joins_cup():
+            L["cup_join"] = True
+        else:
+            L.pop("cup_join", None)
+        if self.trophy.isChecked() and self.trophy.isEnabled():
+            L["trophy"] = True
+        else:
+            L.pop("trophy", None)
+        if self.trophy_name.text().strip():
+            L["trophy_name"] = self.trophy_name.text().strip()
+        else:
+            L.pop("trophy_name", None)
+        for key, w, on, what in (("league_cup_days", self.lcup_days, L.get("league_cup"), _("League cup")),
+                                 ("trophy_days", self.trophy_days, L.get("trophy"), _("Third cup"))):
+            try:
+                days = parse_days(w.text()) if on and self.fl27 else []
+            except ValueError as e:
+                error(self, "League", _("%s days: %s is not a day.month date.") % (what, e))
+                return
+            if days and len(days) != B.CUP_DAY_SLOTS:
+                error(self, "League", _("%s days: six dates, or none for the dates shown.") % what)
+                return
+            if days:
+                L[key] = days
+            else:
+                L.pop(key, None)
+        if self.above.currentData() is not None and (L.get("split") or L.get("apertura")) \
+                and self.follows_calendar(self.above.currentData(), set()):
+            # a division under a February-December league plays that season (Discord, aaron 07.10.)
+            error(self, "League", _("This division plays February to December with the league above it, and "
+                                    "a league playing February to December has no split or Apertura/Clausura yet."))
+            return
+        if self.season.currentData() == "calendar" and self.above.currentData() is None \
+                and not self.exhibition.isChecked():
+            if L.get("split") or L.get("apertura") or L.get("league_cup"):
+                error(self, "League", _("A league playing February to December has no split, Apertura/Clausura or league cup yet."))
+                return
+            L["season"] = "calendar"
+        else:
+            L.pop("season", None)
+        if self.formation.value():
+            L["formation"] = self.formation.value()
+        else:
+            L.pop("formation", None)
+        a = self.above.currentData()
+        if a is None:
+            L.pop("above", None)
+        else:
+            L["above"] = a
+        for key, f in (("logo", self.logo), ("trophy_logo", self.trophy_logo), ("playoff_logo", self.po_logo)):
+            if f.path:
+                L[key] = f.path
+            else:
+                L.pop(key, None)
+        if self.flag.path:
+            L["flag"] = self.flag.path
+        else:
+            L.pop("flag", None)
+        if L.get("game_clubs"):
+            L["game_clubs"] = [e for e in L["game_clubs"] if int(e.get("at", 0)) < L["clubs"]]
+            if not L["game_clubs"]:
+                L.pop("game_clubs")
+        places = self.europe.places()
+        if places and self.above.currentData() is not None:
+            error(self, "League", _("European places are for the country's top division only: this league is "
+                                    "under another one. Press Clear at Europe, or set Division to (top division)."))
+            return
+        bad = B.europe_problems(L["clubs"], places, bool(L.get("cup")))
+        if bad:
+            error(self, "League", _("European places: %s") % "; ".join(tr(b) for b in bad))
+            return
+        if places:
+            # B480 round 3 (18.11.2026): the same places keep the recipe's order. OK with nothing
+            # changed sorted them ([[1, 10], [0, 12], [2, 12]] became [[0, 12], [1, 10], [2, 12]] on
+            # the GigaPack's Kategoria Superiore) and wrote the recipe; the order of one
+            # competition's places is the order they are handed out in (fl26world.uefa_places)
+            was = [[int(a), int(b)] for a, b in (self.orig or {}).get("europe") or []]
+            new = [[int(a), int(b)] for a, b in places]
+            L["europe"] = self.orig["europe"] if was and sorted(was) == sorted(new) else sorted(places)
+        else:
+            L.pop("europe", None)
+        if not L["name"] or not L["country"]:
+            error(self, "League", _("A league needs a name and a country."))
+            return
+        if L["country"] not in self.project.countries:
+            error(self, "League", _("Pick the country from the list."))
+            return
+        clash = [x for x in self.project.recipe["leagues"] if x is not self.orig and x["name"].lower() == L["name"].lower()]
+        if clash:
+            error(self, "League", _("There is already a league called %s.") % L["name"])
+            return
+        below = [x["name"] for x in self.project.recipe["leagues"]
+                 if x is not self.orig and self.orig is not None and x.get("above") == self.orig.get("name")]
+        if self.is_others():
+            if below:
+                error(self, "League", _("%s is below this league; clubs in no league have none.") % below[0])
+                return
+            if L.get("game_clubs"):
+                error(self, "League", _("Clubs in no league are all new clubs: take the clubs of the game "
+                                        "out first (Edit club)."))
+                return
+            for k in ("above", "cup", "supercup", "league_cup", "split", "apertura", "europe", "season",
+                      "exhibition", "legs", "exchange", "logo", "cup_name", "supercup_name", "league_cup_name", "cup_logo",
+                      "supercup_logo", "league_cup_logo", "playoff_logo", "trophy", "trophy_name", "trophy_logo",
+                      "trophy_days", "league_cup_days", "relegate", "zone_clubs", "zone_border", "playoff"):
+                L.pop(k, None)
+            L["others"] = self.others.currentData()
+        elif self.exhibition.isChecked():
+            if below:
+                error(self, "League", _("%s is below this league; an exhibition league has none.") % below[0])
+                return
+            for k in ("above", "cup", "supercup", "league_cup", "split", "apertura", "europe", "season", "select_team",
+                      "trophy", "trophy_days", "league_cup_days", "relegate", "zone_clubs", "zone_border", "playoff"):
+                L.pop(k, None)
+            L["exhibition"] = True
+            L.pop("others", None)
+        else:
+            L.pop("exhibition", None)
+            L.pop("others", None)
+        self.accept()
+
+
+    def joins_cup(self):
+        """B228: division 3 right under one of the game's leagues, whose cup it can join; in FL 2027
+        also a third division of a new country, under a second division of the recipe (#4)"""
+        a = self.above.currentData()
+        if isinstance(a, int):
+            return tier_of(self.project, a) == 3
+        return self.fl27 and a is not None and tier_of(self.project, a) == 3
+
+    def show_tier(self):
+        t = tier_of(self.project, self.above.currentData())
+        self.tier_lab.setText(_("= division %d") % t if t else "")
+
+
+def days_text(days):
+    """a cup's own days ("MM-DD", the recipe's) as the dialog shows them: "06.10, 10.11, ..." """
+    out = []
+    for d in days or []:
+        m, _s, dd = str(d).partition("-")
+        out.append("%s.%s" % (dd, m))
+    return ", ".join(out)
+
+
+def parse_days(text):
+    """the dialog's "6.10, 10.11 ..." (day.month) as the recipe's ["10-06", "11-10", ...]; ValueError
+    naming the first one that is not a date"""
+    import datetime
+    out = []
+    for w in re.split(r"[,;\s]+", text.strip()):
+        if not w:
+            continue
+        m = re.fullmatch(r"(\d{1,2})[./](\d{1,2})\.?", w)
+        try:
+            day = datetime.date(2026, int(m.group(2)), int(m.group(1))) if m else None
+        except ValueError:
+            day = None
+        if day is None:
+            raise ValueError(w)
+        out.append(day.strftime("%m-%d"))
+    return out
+
+
+def stadium_lib(app):
+    """Stadium Server's folder (its library of stadiums), else SPFL26's own content\\stadiums
+    (common\\stadiums.lua reads the same files), None for neither"""
+    try:
+        return lbstadiums.library(os.path.dirname(app.game.content_dir))
+    except Exception:
+        return None
+
+
+def coach_portrait(project, key):
+    """the picture of a club's manager (the recipe's players[key]["coach_portrait"]), '' for none"""
+    return (project.players().get(key) or {}).get("coach_portrait") or ""
+
+
+def set_coach_portrait(project, key, path):
+    pl = project.players()
+    if path:
+        pl.setdefault(key, {})["coach_portrait"] = path
+    elif key in pl:
+        pl[key].pop("coach_portrait", None)
+        if not pl[key]:
+            pl.pop(key)
+
+
+def club_stadium(project, key):
+    """a club's home stadium (the recipe's players[key]["stadium"]), {} for none"""
+    return dict((project.players().get(key) or {}).get("stadium") or {})
+
+
+def set_club_stadium(project, key, st):
+    pl = project.players()
+    if st:
+        pl.setdefault(key, {})["stadium"] = st
+    elif key in pl:
+        pl[key].pop("stadium", None)
+        if not pl[key]:
+            pl.pop(key)
+
+
+def club_game_stadium(project, key):
+    """a new club's game stadium picked by hand (players[key]["game_stadium"]), 0 for automatic"""
+    return int((project.players().get(key) or {}).get("game_stadium") or 0)
+
+
+def set_club_game_stadium(project, key, sid):
+    pl = project.players()
+    if sid:
+        pl.setdefault(key, {})["game_stadium"] = int(sid)
+    elif key in pl:
+        pl[key].pop("game_stadium", None)
+        if not pl[key]:
+            pl.pop(key)
+
+
+def game_stadium_box(sid):
+    """Automatic, then the game's stadiums by name (fictional first, then the real ones)"""
+    import lbgamestadiums as G
+    box = QComboBox()
+    box.addItem(_("Automatic (Build picks one of the game's)"), 0)
+    for i in sorted(G.FICTIONAL, key=lambda i: G.FICTIONAL[i][0]):
+        box.addItem("%s (%s)" % (G.FICTIONAL[i][0], "{:,}".format(G.FICTIONAL[i][1]).replace(",", ".")), i)
+    for i in sorted(G.REAL, key=lambda i: G.REAL[i][0]):
+        box.addItem("%s (%s) - %s" % (G.REAL[i][0], "{:,}".format(G.REAL[i][1]).replace(",", "."),
+                                      _("a real club's")), i)
+    at = box.findData(int(sid or 0))
+    box.setCurrentIndex(at if at >= 0 else 0)
+    return box
+
+
+def pack_stadium_of(lib, tid):
+    """(name, folder) the stadium pack's map_teams.txt gives team tid now, None when none"""
+    if not lib or tid is None:
+        return None
+    lines, *_r = lbstadiums.read(os.path.join(lib, lbstadiums.FILE))
+    for line in lines:
+        m = lbstadiums.LINE.match(line)
+        if m and not m.group(1) and int(m.group(2)) == int(tid):
+            parts = [x.strip() for x in line.split("#")[0].split(",")]
+            if len(parts) >= 4:
+                return parts[2], parts[3]
+    return None
+
+
+class StadiumPicker(QDialog):
+    """every stadium of the stadium pack, by country, with a search: pick one"""
+
+    def __init__(self, parent, lib, current=""):
+        super().__init__(parent)
+        self.setWindowTitle(_("Choose a home stadium"))
+        self.resize(560, 640)
+        self.choice = None
+        v = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(_("Find a stadium or a country..."))
+        self.search.textChanged.connect(self.fill)
+        v.addWidget(self.search)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.itemDoubleClicked.connect(lambda it, c: self.take())
+        v.addWidget(self.tree, 1)
+        self.count = hint("")
+        v.addWidget(self.count)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.take)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.items = sorted(S.library(lib, "folder"), key=str.lower)
+        self.current = current.replace("/", "\\")
+        self.fill()
+        self.search.setFocus()
+
+    def fill(self):
+        q = self.search.text().strip().lower()
+        self.tree.clear()
+        groups, n, pick = {}, 0, None
+        for rel in self.items:
+            country, _s, name = rel.rpartition("\\")
+            if q and q not in rel.lower():
+                continue
+            g = groups.get(country)
+            if g is None:
+                g = groups[country] = QTreeWidgetItem([country or _("(no country)")])
+                g.setFlags(Qt.ItemIsEnabled)
+                f = g.font(0)
+                f.setBold(True)
+                g.setFont(0, f)
+                self.tree.addTopLevelItem(g)
+            it = QTreeWidgetItem([name])
+            it.setData(0, Qt.UserRole, rel)
+            g.addChild(it)
+            n += 1
+            if rel.lower() == self.current.lower():
+                pick = it
+        if q or len(groups) == 1:
+            self.tree.expandAll()
+        if pick:
+            pick.parent().setExpanded(True)
+            self.tree.setCurrentItem(pick)
+            self.tree.scrollToItem(pick)
+        self.count.setText(_("%d stadiums") % n)
+
+    def take(self):
+        it = self.tree.currentItem()
+        rel = it.data(0, Qt.UserRole) if it else None
+        if not rel:
+            return
+        self.choice = rel
+        self.accept()
+
+
+class StadiumField(QWidget):
+    """Home stadium: picked from the stadium pack's list (Stadium Server); the name the game shows
+    can be changed, the slot is read from the stadium's folder"""
+
+    def __init__(self, lib, st, tid=None):
+        super().__init__()
+        self.lib = lib                     # the stadium-server folder, None when not installed
+        self.folder = st.get("folder") or ""
+        self.slot_v = st.get("slot") or ""
+        self.given = self.folder.strip().strip("\\/")   # the world's own, as the dialog opened
+        self.now = pack_stadium_of(lib, tid)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        h = QHBoxLayout()
+        self.shown = QLabel("")
+        self.shown.setWordWrap(True)
+        self.shown.setMinimumWidth(260)
+        h.addWidget(self.shown, 1)
+        self.b_pick = QPushButton(_("Choose stadium..."))
+        self.b_pick.setObjectName("primary")
+        self.b_pick.clicked.connect(self.pick)
+        self.b_clear = QPushButton(_("Game's own"))
+        self.b_clear.setToolTip(_("No stadium of ours: the club keeps the stadium it has now"))
+        self.b_clear.clicked.connect(self.clear)
+        h.addWidget(self.b_pick)
+        h.addWidget(self.b_clear)
+        v.addLayout(h)
+        h2 = QHBoxLayout()
+        self.name_lab = QLabel(_("Name in the game"))
+        h2.addWidget(self.name_lab)
+        self.name = QLineEdit(st.get("name") or "")
+        self.name.setPlaceholderText(_("the folder's name"))
+        self.name.setMaxLength(60)
+        h2.addWidget(self.name, 1)
+        v.addLayout(h2)
+        if not lib:
+            self.b_pick.setEnabled(False)
+            self.name.setEnabled(False)
+        self.update_shown()
+
+    def update_shown(self):
+        if self.folder:
+            country, _s, n = self.folder.replace("/", "\\").rpartition("\\")
+            text = "<b>%s</b>  <span style='color:%s'>%s</span>" % (n, theme.SUBTLE, country)
+            if self.lib and not lbstadiums.find(self.lib, self.folder):
+                text += "<br><span style='color:%s'>%s</span>" % (theme.WARN, _(
+                    "Not in your stadium pack: the world keeps it, and the club plays at the game's "
+                    "stadium until you have it."))
+            self.shown.setText(text)
+        elif self.now:
+            self.shown.setText(_("now: %s (from the stadium pack)") % self.now[0])
+        else:
+            self.shown.setText("<span style='color:%s'>%s</span>" % (theme.SUBTLE, _("the game's own stadium")))
+        self.name.setVisible(bool(self.folder))
+        self.name_lab.setVisible(bool(self.folder))
+        self.b_clear.setEnabled(bool(self.folder))
+
+    def pick(self):
+        d = StadiumPicker(self, self.lib, self.folder or (self.now[1] if self.now else ""))
+        if d.exec() and d.choice:
+            self.folder = d.choice
+            self.slot_v = S.stadium_id(os.path.join(self.lib, d.choice)) or ""
+            self.name.setText(d.choice.rpartition("\\")[2])
+            self.update_shown()
+
+    def clear(self):
+        self.folder, self.slot_v = "", ""
+        self.name.setText("")
+        self.update_shown()
+
+    def value(self):
+        """the recipe's entry, {} for none; raises ValueError with what is wrong"""
+        folder = self.folder.strip().strip("\\/")
+        if not folder:
+            return {}
+        st = {"folder": folder, "name": self.name.text().strip() or folder.rpartition("\\")[2],
+              "slot": str(self.slot_v).strip()}
+        bad = lbstadiums.problem(st)
+        if bad:
+            raise ValueError(bad)
+        # UI test 15.11.2026 (GigaPack beta 2): a club whose stadium from the world is not in this
+        # PC's stadium pack could not be saved at all (name, crest, kits ...). Build skips such a
+        # stadium and the club plays at the game's one (lbstadiums.find, 0.2.4), so the world's
+        # entry is kept as it was; only a stadium picked now must be in the library
+        if self.lib and folder != self.given and not lbstadiums.find(self.lib, folder):
+            raise ValueError(_("No folder %s in the stadium-server library.") % folder)
+        if st["slot"]:
+            st["slot"] = "%03d" % int(st["slot"])
+        return {k: v for k, v in st.items() if v}
+
+
+class ShirtColours(QWidget):
+    """a shirt's two colours, as the recipe writes them ("plain #body #second #trim", the NewLife
+    way): Build lends the shipped kit nearest them and gives the kit these colours, which the
+    menus and scoreboards show (JamesNotLike); empty = the kit Build picks by itself"""
+
+    def __init__(self, words):
+        super().__init__()
+        parts = (words or "").split()
+        self.pattern = parts[0] if parts else "plain"
+        self.cols = [c for c in parts[1:3] if QColor(c).isValid()]
+        self.words, self.first = words or "", list(self.cols)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.btn = []
+        for i, tip in enumerate((_("shirt"), _("second colour"))):
+            b = QPushButton()
+            b.setFixedSize(54, 24)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _c=False, i=i: self.pick(i))
+            h.addWidget(b)
+            self.btn.append(b)
+        self.clear = QPushButton(_("None"))
+        self.clear.clicked.connect(lambda: self.set([]))
+        h.addWidget(self.clear)
+        h.addStretch(1)
+        self.set(self.cols)
+
+    def set(self, cols):
+        self.cols = list(cols)
+        for i, b in enumerate(self.btn):
+            c = self.cols[i] if i < len(self.cols) else None
+            b.setStyleSheet("background:%s; border:1px solid #888;" % c if c else "")
+            b.setText("" if c else "?")
+        self.clear.setEnabled(bool(self.cols))
+
+    def pick(self, i):
+        start = QColor(self.cols[i] if i < len(self.cols) else (self.cols[0] if self.cols else "#ffffff"))
+        c = QColorDialog.getColor(start, self, _("Kit colour"))
+        if not c.isValid():
+            return
+        cols = (self.cols + [c.name()] * 2)[:2] if self.cols else [c.name(), c.name()]
+        cols[i] = c.name()
+        self.set(cols)
+
+    def value(self):
+        """the recipe's words; the colours not touched, the words as they were: 27.11.2026, OK in
+        Edit club wrote the second colour over a GigaPack club's third (its trim), and the next
+        Build made all 26,062 kit files again for a stadium given"""
+        if self.cols == self.first and len(self.cols) >= 2:
+            return self.words
+        if len(self.cols) < 2:
+            return ""
+        return "%s %s %s %s" % (self.pattern, self.cols[0], self.cols[1], self.cols[1])
+
+
+class ClubDialog(Dialog):
+    """one club: name, short name, crest -- a new club, or one of the game's"""
+    help = ("The name, short name and crest of one club, and its home stadium when Stadium Server is "
+            "installed. A new club also gets its manager, the manager's picture and its formation; a club of "
+            "the game keeps its own.\n\n"
+            "Changes reach the game after Build and install.")
+
+    def __init__(self, parent, name, short, crest, was=None, coach=None, formation=None, formations=(),
+                 league_formation="", portrait=None, stadium=None, stadium_lib=None, tid=None, kits=None,
+                 game_stadium=None):
+        super().__init__(parent, "Club")
+        self.name = QLineEdit(name or "")
+        self.name.setMinimumWidth(280)
+        self.form.addRow(_("Name"), self.name)
+        self.short = QLineEdit(short or "")
+        self.short.setMaxLength(3)
+        self.short.setFixedWidth(60)
+        self.form.addRow(_("Short name"), self.short)
+        self.form.addRow("", hint(_("three letters or digits; Č, Ž, Đ ... become C, Z, D (the game's short "
+                                    "names have no marks); empty = made from the name")))
+        self.crest = PictureField(crest, project=getattr(parent, "project", None))
+        self.form.addRow(_("Crest"), self.crest)
+        self.stadium, self.stadium_value = None, stadium
+        if stadium is not None:            # its home stadium (Stadium Server)
+            self.stadium = StadiumField(stadium_lib, stadium, tid)
+            self.form.addRow(_("Home stadium"), self.stadium)
+            self.form.addRow("", hint(_("%d stadiums in your stadium pack; the choice is written to its "
+                                        "map_teams.txt at Build") % len(S.library(stadium_lib, "folder")) if stadium_lib else
+                                      _("install Stadium Server (Stadiums page) to give the club a home stadium")))
+        self.game_stadium, self.game_stadium_value = None, game_stadium
+        if game_stadium is not None:       # a new club: its stadium of the game (Team.bin, lbgamestadiums)
+            self.game_stadium = game_stadium_box(game_stadium)
+            self.form.addRow(_("Game stadium"), self.game_stadium)
+            self.form.addRow("", hint(_("the stadium of the game the club plays at; a home stadium of your "
+                                        "stadium pack above, when it has one, is shown in its place")))
+        self.coach = None
+        if coach is not None:
+            self.coach = QLineEdit(coach)
+            self.coach.setMaxLength(45)
+            self.coach.setPlaceholderText(_("(the game's own)" if was else "(made up from players of the club's country)"))
+            self.form.addRow(_("Manager"), self.coach)
+            self.form.addRow("", hint(_("empty = the game's original manager name" if was else
+                                       "the manager's name in the game; empty = a numbered one")))
+        self.coach_name = coach
+        self.portrait = None
+        if portrait is not None:           # the manager's portrait (the recipe's "coach_portrait")
+            self.portrait = PictureField(portrait, 64, "(the game's own)" if was else "(none)")
+            self.form.addRow(_("Manager picture"), self.portrait)
+            self.form.addRow("", hint(_("PNG or JPG, made 256 x 256 at Build; the game shows it in Edit mode "
+                                        "and the Master League")))
+        self.portrait_path = portrait
+        self.formation, self.formation_value = None, formation
+        if formation is not None:          # a new club: its formation, or the league's
+            from ..pitch import FormationPick, places_of
+            first = (_("As the league (%s)") % league_formation if league_formation
+                     else _("As the league (picked from the club's squad)"))
+            self.formation = FormationPick(formations, formation, first, places_of(formations, league_formation))
+            self.form.addRow(_("Formation"), self.formation)
+        self.kits, self.kits_value = None, kits
+        if kits is not None:               # a new club: its shirt colours (club_kits, club_away_kits)
+            self.kits = (ShirtColours(kits[0]), ShirtColours(kits[1]))
+            self.form.addRow(_("Home kit colours"), self.kits[0])
+            self.form.addRow(_("Away kit colours"), self.kits[1])
+            self.form.addRow("", hint(_("Build gives the club the game's kit nearest these colours, and the "
+                                        "colours themselves to the menus and scoreboards; None = Build picks a "
+                                        "kit by itself")))
+        if was:
+            self.form.addRow("", hint(_("In the game: %s (%s)") % was))
+        self.result = None
+
+    def ok(self):
+        short = self.short.text().strip()
+        if short and (not all(c.isalnum() for c in short) or not B.short_name(short)):
+            error(self, "Club", _("The short name takes letters and digits only."))
+            return
+        if self.coach is not None:
+            problem = B.mkcoaches.name_problem(self.coach.text().strip())
+            if problem:
+                error(self, "Club", _(problem))
+                return
+        if self.stadium is not None:
+            try:
+                self.stadium_value = self.stadium.value()
+            except ValueError as e:
+                error(self, "Club", str(e))
+                return
+        self.result = (self.name.text().strip(), B.short_name(short), self.crest.path)
+        if self.game_stadium is not None:
+            self.game_stadium_value = self.game_stadium.currentData() or 0
+        if self.coach is not None:
+            self.coach_name = self.coach.text().strip()
+        if self.portrait is not None:
+            if self.portrait.path and lbplayers.portrait_problem(self.portrait.path):
+                error(self, "Club", lbplayers.portrait_problem(self.portrait.path))
+                return
+            self.portrait_path = self.portrait.path or ""
+        if self.formation is not None:
+            self.formation_value = self.formation.value()
+        if self.kits is not None:
+            self.kits_value = (self.kits[0].value(), self.kits[1].value())
+        self.accept()
+
+
+class GameClubDialog(Dialog):
+    """a club the game already has for one place of a new league (the league's "game_clubs",
+    leaguebuilder.game_club_checks): the club and, when it plays somewhere in the game, the club
+    that takes its place there -- one of the game's that plays in nothing, or a new one"""
+    help = ("Use a club the game already has (Al Kuwait, say) in this place of your new league, instead of a "
+            "new club. It keeps its name, crest, kits, manager and players.\n\n"
+            "A club plays in one league only. When it already plays somewhere in the game (a league, a cup, a "
+            "continental competition), it leaves all of that, and its old place must not stay empty, or that "
+            "league would be one club short. So under the list you pick who takes its old place:\n"
+            "- a club of the game that plays in nothing, or\n"
+            "- a new club with a name you type; Build makes it for you.\n\n"
+            "A club that plays in nothing just moves: there is no old place to fill.")
+
+    def __init__(self, parent, project, taken, cur=None, movable=None):
+        super().__init__(parent, "Club of the game")
+        self.info = B.game_info(project.base)
+        cur = cur or {}
+        # B95 (vmican 17.10.): a club of the game in another place of the world (Envigado in the
+        # NewLife Colombian Second Division) is picked too and moves here: {team id: (league,
+        # place, its entry)}. Greyed out with "take it out first" it looked as if it did not exist
+        self.movable = dict(movable or {})
+        # a club the recipe already uses is listed greyed with where (astyleUZ 04.10.: Sparta
+        # Prague, already in his league, just did not turn up and looked impossible to pick)
+        self.taken = dict(taken) if isinstance(taken, dict) else {t: "" for t in taken}
+        self.clubs = sorted(((t, n, s) for t, (n, s) in self.info["clubs"].items()
+                             if t not in self.taken and B.game_club_problem(self.info, t) is None),
+                            key=lambda c: (c[1] or "").lower())
+        self.used = sorted(((t, n, s) for t, (n, s) in self.info["clubs"].items() if t in self.taken),
+                           key=lambda c: (c[1] or "").lower())
+        self.form.addRow(hint(_("The club keeps its name, crest, kits, manager and players. It leaves every "
+                                "competition it plays in the game and plays in this league instead.")))
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(_("Name, short name or team ID"))
+        self.search.textChanged.connect(lambda *_a: self.fill())
+        self.form.addRow(_("Search"), self.search)
+        self.no_league = QCheckBox(_("Only clubs in no league"))
+        self.no_league.toggled.connect(lambda *_a: self.fill())
+        self.form.addRow("", helped(self.no_league, "Shows only the clubs that play in no league of the game. "
+                                    "They just move into your league and leave no empty place behind, so "
+                                    "there is no one to pick for their old place."))
+        self.tree = QTreeWidget()
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setHeaderLabels([_("Name"), _("Short name"), _("Team ID"), _("Plays in")])
+        for c, w in enumerate((260, 80, 70)):
+            self.tree.setColumnWidth(c, w)
+        self.tree.setMinimumSize(680, 300)
+        self.tree.currentItemChanged.connect(lambda *_a: self.show_swap())
+        self.form.addRow(self.tree)
+        self.where = hint("")
+        self.form.addRow(self.where)
+        self.keep = QCheckBox(_("It keeps its places in continental competitions"))
+        self.keep.setChecked(bool(cur.get("keep")))
+        self.keep.toggled.connect(lambda *_a: self.show_swap())
+        self.form.addRow(helped(self.keep, "The club plays in your league and still plays the Champions League, "
+                                "Libertadores or other continental competition it is in, so nobody has to take "
+                                "its place there. From the second season on, your league's places decide who "
+                                "goes."))
+        self.rb_game = QRadioButton(_("Its place goes to a club of the game that plays in nothing:"))
+        self.swap_club = QComboBox()
+        self.swap_club.setMinimumWidth(320)
+        for t, n, s in self.clubs:
+            if not self.info["entries"].get(t):
+                self.swap_club.addItem("%s (%s, %d)" % (n, s, t), t)
+        self.rb_new = QRadioButton(_("Its place goes to a new club, named:"))
+        self.rb_new.setToolTip(_("Build makes a club of that name for the competitions the club leaves, with a "
+                                 "placeholder squad and a numbered badge"))
+        self.swap_name = QLineEdit()
+        self.swap_name.setMaxLength(45)
+        grp = QButtonGroup(self)
+        grp.addButton(self.rb_game)
+        grp.addButton(self.rb_new)
+        self.m_game = helpmark("The club you pick here takes the moved club's old place: its league, its cups "
+                               "and its continental competitions. Only clubs of the game that play in nothing "
+                               "are in the list, so no other place is left empty.")
+        self.m_new = helpmark("Build makes a brand new club with this name for the moved club's old place (its "
+                              "league, cups and continental competitions), with a placeholder squad and a "
+                              "numbered badge.")
+        self.form.addRow(row(self.rb_game, self.m_game))
+        self.form.addRow("", self.swap_club)
+        self.form.addRow(row(self.rb_new, self.m_new))
+        self.form.addRow("", self.swap_name)
+        sw = cur.get("swap")
+        if isinstance(sw, dict):
+            self.rb_new.setChecked(True)
+            self.swap_name.setText(sw.get("name") or "")
+        else:
+            self.rb_game.setChecked(True)
+            i = self.swap_club.findData(sw) if sw is not None else -1
+            if i >= 0:
+                self.swap_club.setCurrentIndex(i)
+        self.cur_id = cur.get("id")
+        self.result = None
+        self.fill()
+
+    def fill(self):
+        want = self.search.text().strip().lower()
+        free = self.no_league.isChecked()
+        keep = self.chosen() if self.tree.topLevelItemCount() else self.cur_id
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        pick = None
+        for t, n, s in self.clubs:
+            if free and t in self.info["league_of"]:
+                continue
+            if want and want not in (n or "").lower() and want not in (s or "").lower() and want != str(t):
+                continue
+            where = B.game_club_where(self.info, t)
+            it = QTreeWidgetItem([n, s, str(t), ", ".join(where) or _("nothing")])
+            it.setData(0, Qt.UserRole, t)
+            self.tree.addTopLevelItem(it)
+            if t == keep:
+                pick = it
+        for t, n, s in self.used if want else []:
+            if want not in (n or "").lower() and want not in (s or "").lower() and want != str(t):
+                continue
+            if t in self.movable:
+                it = QTreeWidgetItem([n, s, str(t), _("in your world: %s -- it moves here") % self.taken[t]])
+                it.setData(0, Qt.UserRole, t)
+                if t == keep:
+                    pick = it
+            else:
+                it = QTreeWidgetItem([n, s, str(t), _("already in your world: %s") % self.taken[t]])
+                it.setFlags(it.flags() & ~(Qt.ItemIsSelectable | Qt.ItemIsEnabled))
+                it.setToolTip(3, _("Take it out of that place first (Clubs: New club here), then pick it here."))
+            self.tree.addTopLevelItem(it)
+        if pick:
+            self.tree.setCurrentItem(pick)
+        self.tree.blockSignals(False)
+        self.show_swap()
+
+    def chosen(self):
+        it = self.tree.currentItem()
+        return it.data(0, Qt.UserRole) if it else None
+
+    def show_swap(self):
+        t = self.chosen()
+        if t in self.movable:
+            ML, at, _e = self.movable[t]
+            self.keep.setVisible(False)
+            self.where.setText(_("%s moves here from %s, club %d. That place becomes a new club (give it a club "
+                                 "there again), and who takes its places in the game's competitions stays as "
+                                 "it was.") % (self.info["clubs"][t][0], ML["name"], at + 1))
+            for w in (self.rb_game, self.m_game, self.swap_club, self.rb_new, self.m_new, self.swap_name):
+                w.setVisible(False)
+            return
+        cont = t is not None and bool(set(self.info["entries"].get(t) or []) & B.CONTINENTAL_CIDS)
+        self.keep.setVisible(cont)
+        where = B.game_club_where(self.info, t, cont and self.keep.isChecked()) if t is not None else []
+        if t is None:
+            self.where.setText(_("Pick a club above."))
+        elif where:
+            self.where.setText(_("%s plays in %s. Every one of those competitions keeps its number of clubs: "
+                                 "pick who takes its place there.") % (self.info["clubs"][t][0], ", ".join(where)))
+        elif cont and self.keep.isChecked():
+            self.where.setText(_("%s keeps its continental places and leaves nothing else: it just moves.")
+                               % self.info["clubs"][t][0])
+        else:
+            self.where.setText(_("%s plays in nothing: it just moves.") % self.info["clubs"][t][0])
+        for w in (self.rb_game, self.m_game, self.swap_club, self.rb_new, self.m_new, self.swap_name):
+            w.setVisible(bool(where))          # a club that plays in nothing leaves no place to fill
+
+    def ok(self):
+        t = self.chosen()
+        if t is None:
+            error(self, "Club of the game", _("Pick a club."))
+            return
+        if t in self.movable:                  # B95: it takes its old entry's swap and keep along
+            _ML, _at, e = self.movable[t]
+            self.result = {"id": t, "swap": e.get("swap"), "keep": bool(e.get("keep")), "move": self.movable[t]}
+            self.accept()
+            return
+        swap = None
+        keep = self.keep.isVisible() and self.keep.isChecked()
+        if B.game_club_where(self.info, t, keep):
+            if self.rb_new.isChecked():
+                if not self.swap_name.text().strip():
+                    error(self, "Club of the game", _("Give the new club a name."))
+                    return
+                swap = {"name": self.swap_name.text().strip()}
+            else:
+                swap = self.swap_club.currentData()
+                if swap is None:
+                    error(self, "Club of the game", _("Pick the club that takes its place."))
+                    return
+                if swap == t:
+                    error(self, "Club of the game", _("A club cannot take its own place."))
+                    return
+        self.result = {"id": t, "swap": swap, "keep": keep}
+        self.accept()
+
+
+class PreseasonDialog(Dialog):
+    """the recipe's pre-season cups (preseason_cups): a name and 4 or 8 invited clubs each, a club
+    of a new league ("<league>/<k>") or a club id of the game typed in"""
+    SLOTS = 8
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "Pre-season cups")
+        self.project = project
+        self.cups = [{"name": c.get("name", ""), "clubs": list(c.get("clubs") or []), "logo": c.get("logo")}
+                     for c in project.recipe.get("preseason_cups") or []]
+        self.new_clubs = [("%s/%d" % (L["name"], k), B.club_name(
+            {"name": L["name"], "club_names": list(L.get("club_names") or [])}, k))
+            for L in project.recipe["leagues"] if not L.get("others") for k in range(int(L.get("clubs", 0)))]
+        self.v.addWidget(hint(_("A knockout of 4 or 8 clubs in July, before the season: first v second, "
+                                "third v fourth ... At least one club of a new league, whose country hosts "
+                                "it. A club of the game (type its id) must play in a league that season.")))
+        body = QHBoxLayout()
+        left = QVBoxLayout()
+        self.list = QListWidget()
+        self.list.setFixedWidth(220)
+        left.addWidget(self.list, 1)
+        add, rem = QPushButton(_("Add cup")), QPushButton(_("Remove"))
+        add.clicked.connect(self.add)
+        rem.clicked.connect(self.remove)
+        left.addWidget(row(add, rem, stretch=False))
+        body.addLayout(left)
+        right = QFormLayout()
+        self.name = QLineEdit()
+        self.name.textEdited.connect(self.store)
+        right.addRow(_("Name"), self.name)
+        self.logo = PictureField(None, 48)
+        self.logo.changed = self.store
+        right.addRow(_("Logo"), self.logo)
+        self.slots = []
+        for i in range(self.SLOTS):
+            c = QComboBox()
+            c.setEditable(True)
+            c.setMinimumWidth(280)
+            c.addItem("", None)
+            for ref, label in self.new_clubs:
+                c.addItem(label, ref)
+            c.currentTextChanged.connect(lambda _t: self.store())
+            self.slots.append(c)
+            right.addRow(_("Club %d") % (i + 1), c)
+        body.addLayout(right, 1)
+        self.v.insertLayout(0, body)
+        self.list.currentRowChanged.connect(self.show_cup)
+        self._loading = False
+        self.fill_list()
+
+    def fill_list(self, at=0):
+        self.list.clear()
+        for c in self.cups:
+            self.list.addItem(c["name"] or _("(no name)"))
+        on = bool(self.cups)
+        self.name.setEnabled(on)
+        self.logo.setEnabled(on)
+        for s in self.slots:
+            s.setEnabled(on)
+        if on:
+            self.list.setCurrentRow(min(at, len(self.cups) - 1))
+        else:
+            self.show_cup(-1)
+
+    def show_cup(self, i):
+        self._loading = True
+        c = self.cups[i] if 0 <= i < len(self.cups) else {"name": "", "clubs": []}
+        self.name.setText(c["name"])
+        self.logo.open_path(c.get("logo"), self.project)
+        for k, s in enumerate(self.slots):
+            ref = c["clubs"][k] if k < len(c["clubs"]) else None
+            j = s.findData(ref) if isinstance(ref, str) else -1
+            if j >= 0:
+                s.setCurrentIndex(j)
+            else:
+                s.setCurrentIndex(0)
+                s.setEditText("" if ref is None else str(ref))
+        self._loading = False
+
+    def slot_value(self, s):
+        t = s.currentText().strip()
+        if not t:
+            return None
+        j = s.findText(t)
+        if j > 0:
+            return s.itemData(j)
+        return int(t) if t.isdigit() else t
+
+    def store(self):
+        i = self.list.currentRow()
+        if self._loading or not 0 <= i < len(self.cups):
+            return
+        self.cups[i] = {"name": self.name.text().strip(),
+                        "clubs": [v for v in (self.slot_value(s) for s in self.slots) if v is not None]}
+        if self.logo.path:
+            self.cups[i]["logo"] = self.logo.path
+        self.list.item(i).setText(self.cups[i]["name"] or _("(no name)"))
+
+    def add(self):
+        self.cups.append({"name": _("Pre-season Cup %d") % (len(self.cups) + 1), "clubs": []})
+        self.fill_list(len(self.cups) - 1)
+
+    def remove(self):
+        i = self.list.currentRow()
+        if 0 <= i < len(self.cups):
+            del self.cups[i]
+            self.fill_list(i)
+
+    def ok(self):
+        self.store()
+        refs = {ref for ref, _l in self.new_clubs}
+        for c in self.cups:
+            name = c["name"] or _("(no name)")
+            bad = [x for x in c["clubs"] if not isinstance(x, int) and x not in refs]
+            if bad:
+                error(self, "Pre-season cups", _("%s: %s is neither a club of a new league nor a club id "
+                                                  "of the game.") % (name, bad[0]))
+                return
+            if len(c["clubs"]) not in (4, 8):
+                error(self, "Pre-season cups", _("%s: %d clubs -- a pre-season cup has 4 or 8.")
+                      % (name, len(c["clubs"])))
+                return
+            if len(set(map(str, c["clubs"]))) != len(c["clubs"]):
+                error(self, "Pre-season cups", _("%s: a club is invited twice.") % name)
+                return
+            if not any(isinstance(x, str) for x in c["clubs"]):
+                error(self, "Pre-season cups", _("%s: at least one club of a new league (its country "
+                                                  "hosts the cup).") % name)
+                return
+        self.accept()
+
+
+class _IdItem(QTreeWidgetItem):
+    """a row that sorts its id column as a number"""
+
+    def __lt__(self, other):
+        c = self.treeWidget().sortColumn() if self.treeWidget() else 0
+        if c == 2:
+            return int(self.text(2)) < int(other.text(2))
+        return self.text(c).casefold() < other.text(c).casefold()
+
+
+class CompetitionIdsDialog(Dialog):
+    """every competition with its ids, read only: of the world switched on, else of the game's
+    tables (the poll, 11.10.: "a page with all the ids instead of digging in the files")"""
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "Competition IDs")
+        worlds = project.world_tables()
+        db = worlds[0] if worlds else project.base
+        self.rows = B.competition_ids(db, project.base)
+        where = ((_("the world in the game (%s)") % shown_world(getattr(parent, "app", None), project.live_worlds()[0]))
+                 if worlds else _("the game's tables"))
+        self.v.insertWidget(0, hint(_("Every league and cup in %s. Regulation IDs are what scoreboards, kits and "
+                                      "the competition maps of Sider ask for (sider.log calls them tournament_id), "
+                                      "one for each stage; Competition ID is the game's own number for the "
+                                      "competition. New = made by this world.") % where))
+        self.find = QLineEdit()
+        self.find.setPlaceholderText(_("Find..."))
+        self.find.textChanged.connect(self.fill)
+        self.v.insertWidget(1, self.find)
+        self.table = QTreeWidget()
+        self.table.setHeaderLabels([_("Name"), _("Kind"), _("Competition ID"), _("Regulation IDs"), _("New")])
+        self.table.setRootIsDecorated(False)
+        self.table.setSortingEnabled(True)
+        self.v.insertWidget(2, self.table, 1)
+        self.scroll.hide()
+        self.fill()
+        self.table.sortByColumn(2, Qt.AscendingOrder)
+        for c in range(5):
+            self.table.resizeColumnToContents(c)
+        self.setMinimumSize(760, 520)
+
+    def fill(self):
+        want = self.find.text().strip().casefold()
+        self.table.clear()
+        for cid, regs, name, kind, new in self.rows:
+            line = [name, _(kind), str(cid), ", ".join(map(str, regs)), _("yes") if new else ""]
+            if want and want not in " ".join(line).casefold():
+                continue
+            self.table.addTopLevelItem(_IdItem(line))
+
+    def add_buttons(self, bb):
+        bb.button(QDialogButtonBox.Cancel).hide()
+        copy = QPushButton(_("Copy the list"))
+        copy.clicked.connect(lambda: QApplication.clipboard().setText("\n".join(
+            "\t".join((str(c), ",".join(map(str, r)), n, k, "new" if nw else "")) for c, r, n, k, nw in self.rows)))
+        self.v.addWidget(row(copy, "stretch", bb, stretch=False))
+
+
+class CompetitionNamesDialog(Dialog):
+    """new names and logos for the game's competitions that are not leagues (edits.competitions)
+    and for the continental cups the world builds (ccup_names, ccup_logos)"""
+
+    OURS = [("6", "CAF Champions League"), ("7", "CAF Confederation Cup"), ("8", "AFC Champions League Two"),
+            ("9", "Copa Sudamericana"), ("-1", "Recopa Sudamericana"),
+            ("13", "CONCACAF Champions Cup"), ("14", "OFC Champions League"),
+            ("15", "AFC Challenge League"), ("0", "CAF Super Cup")]
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "Competition names")
+        from .. import competition_catalog as C
+        from copy import deepcopy
+        self._catalog_module = C
+        r = project.recipe
+        self._world_recipe = r
+        self._project = project
+        self.rows = [("game", str(c), n) for c, n, _r in B.game_competitions(project.base)] \
+            + [("ours", k, n) for k, n in self.OURS] + [("uecl", "", B.mkuecl.NAME)]
+        catalog = C.catalog(project.base)
+        self._eligible = {(c.storage, str(c.number) if c.number is not None else ""): c for c in catalog}
+        self._entries = []
+        for kind, k, n in self.rows:
+            storage = "generated" if kind == "ours" else kind
+            self._entries.append(self._eligible.get((storage, k)) or
+                                 C.Competition("game:" + k, 0, n, "game", int(k), "native"))
+        self._baseline = deepcopy({k: r[k] for k in ("ccup_names", "ccup_logos",
+                                   "uecl_name", "uecl_logo", C.E.ROOT,
+                                   "caf_super_cup_logo", "samerica_super_cup_logo") if k in r})
+        self._baseline["edits"] = {"competitions": deepcopy((r.get("edits") or {}).get("competitions") or {})}
+        self.emblems = deepcopy(r.get(C.E.ROOT) or {})
+        self.uecl_name, self.uecl_logo = r.get("uecl_name", ""), r.get("uecl_logo")
+        self.game = {k: dict(v) for k, v in ((r.get("edits") or {}).get("competitions") or {}).items()}
+        self.names = dict(r.get("ccup_names") or {})
+        self.logos = dict(r.get("ccup_logos") or {})
+        if r.get("caf_super_cup_logo") and "0" not in self.logos:
+            self.logos["0"] = r["caf_super_cup_logo"]
+        if r.get("samerica_super_cup_logo") and "-1" not in self.logos:
+            self.logos["-1"] = r["samerica_super_cup_logo"]
+        self.v.insertWidget(0, hint(_("Cups, super cups and the continental competitions of the game, and the "
+                                      "continental cups Mod Studio makes. Leagues are renamed on Game's "
+                                      "leagues and clubs. Empty name: the game's own.")))
+        body = QHBoxLayout()
+        self.list = QListWidget()
+        self.list.setFixedWidth(300)
+        body.addWidget(self.list)
+        right = QVBoxLayout()
+        self.was = QLabel()
+        right.addWidget(self.was)
+        self.name = QLineEdit()
+        self.name.setMaxLength(60)
+        right.addWidget(QLabel(_("Name")))
+        right.addWidget(self.name)
+        right.addWidget(QLabel(_("Logo")))
+        self.logo_box = QVBoxLayout()
+        right.addLayout(self.logo_box)
+        self.logo = None
+        self.variant_form = QFormLayout()
+        self.variant_logos = {}
+        for mode, label in (("dark", "Dark Mode Logo"), ("light", "Light Mode Logo")):
+            picture = CompetitionLogoVariant(mode)
+            self.variant_form.addRow(_(label), picture)
+            self.variant_logos[mode] = picture
+        right.addLayout(self.variant_form)
+        right.addStretch(1)
+        body.addLayout(right, 1)
+        self.v.insertLayout(1, body, 1)
+        self.scroll.hide()
+        self.cur = -1
+        self.fill()
+        self.list.currentRowChanged.connect(self.show_row)
+        self.list.setCurrentRow(0)
+        self.setMinimumSize(680, 420)
+
+    def value(self, i):
+        kind, k, n = self.rows[i]
+        if kind == "uecl":
+            return self.uecl_name, self.uecl_logo
+        if kind == "game":
+            e = self.game.get(k, {})
+            return e.get("name", ""), e.get("logo")
+        return self.names.get(k, ""), self.logos.get(k)
+
+    def fill(self):
+        self.list.blockSignals(True)
+        cur = self.list.currentRow()
+        self.list.clear()
+        for i, (kind, k, n) in enumerate(self.rows):
+            name, logo = self.value(i)
+            c = self._entries[i]
+            variants = any(self._catalog_module.identity({self._catalog_module.E.ROOT: self.emblems}, c, mode)
+                           for mode in self._catalog_module.E.MODES) if c.confederation else False
+            self.list.addItem((name or n) + ("  *" if name or logo or variants else ""))
+        self.list.setCurrentRow(cur)
+        self.list.blockSignals(False)
+
+    def keep(self):
+        if not 0 <= self.cur < len(self.rows):
+            return
+        kind, k, n = self.rows[self.cur]
+        name = self.name.text().strip()
+        name = "" if name == n else name
+        logo = self.logo.path if self.logo else None
+        if kind == "game":
+            e = dict(self.game.get(k) or {})
+            e.pop("name", None)
+            e.pop("logo", None)
+            if name:
+                e["name"] = name
+            if logo:
+                e["logo"] = logo
+            if e:
+                self.game[k] = e
+            else:
+                self.game.pop(k, None)
+        elif kind == "uecl":
+            self.uecl_name, self.uecl_logo = name, logo
+        else:
+            for d, v in ((self.names, name), (self.logos, logo)):
+                if v:
+                    d[k] = v
+                else:
+                    d.pop(k, None)
+        c = self._entries[self.cur]
+        if c.confederation:
+            C = self._catalog_module
+            for mode, picture in self.variant_logos.items():
+                C.put({C.E.ROOT: self.emblems}, c.path(mode), picture.path)
+
+    def show_row(self, i):
+        self.keep()
+        self.fill()
+        self.cur = i
+        if not 0 <= i < len(self.rows):
+            return
+        kind, k, n = self.rows[i]
+        name, logo = self.value(i)
+        self.was.setText(_("In the game: %s") % n if kind == "game" else _("Built with the world: %s") % n)
+        self.name.setPlaceholderText(n)
+        self.name.setText(name)
+        if self.logo:
+            self.logo.setParent(None)
+        self.logo = PictureField(logo, 64, "(the game's own)" if kind == "game" else "(made for you)",
+                                 project=self._project)
+        self.logo_box.addWidget(self.logo)
+        c = self._entries[i]
+        for mode, picture in self.variant_logos.items():
+            self.variant_form.setRowVisible(picture, bool(c.confederation))
+            picture.open_path(self._catalog_module.identity(
+                {self._catalog_module.E.ROOT: self.emblems}, c, mode) if c.confederation else None,
+                self._project)                                             # the world's copy, as Logo
+
+    def apply_to(self, recipe, commit=True):
+        """Only changed fields; reject concurrent edits atomically, just like CUPS."""
+        from .cup_editors import CupConflict
+        C = self._catalog_module
+        if recipe is not self._world_recipe:
+            raise CupConflict(_("The active world changed. No competition changes were applied."))
+        self.keep()
+        proposed = {"edits": {"competitions": self.game}, "ccup_names": self.names,
+                    "ccup_logos": self.logos, "uecl_name": self.uecl_name,
+                    "uecl_logo": self.uecl_logo, C.E.ROOT: self.emblems}
+        patches = []
+        for c in self._entries:
+            for field in ("name", "logo", *C.E.MODES) if c.confederation else ("name", "logo"):
+                before = C.identity(self._baseline, c, field)
+                value = C.identity(proposed, c, field)
+                if before == value:
+                    continue
+                current = C.identity(recipe, c, field)
+                if current != value and C.fingerprint(recipe, c, field) != C.fingerprint(self._baseline, c, field):
+                    raise CupConflict(_("Competition settings changed elsewhere. Your changes are kept; reopen the editor to review them."))
+                patches.append((c, field, value))
+        if commit:
+            for c, field, value in patches:
+                C.write_identity(recipe, c, field, value)
+        return bool(patches)
+
+    def ok(self):
+        from .cup_editors import CupConflict
+        try:
+            self.apply_to(self._project.recipe, commit=False)
+        except CupConflict as exc:
+            error(self, "Competition names", str(exc))
+            return
+        self.accept()
+
+
+class TrophiesDialog(Dialog):
+    """Compatibility wrapper around the shared embedded trophy controls."""
+
+    def __init__(self, parent, project, world_db=None):
+        super().__init__(parent, "Trophies")
+        from .trophies import TrophyEditor, competition_rows, mapping
+        db = world_db if world_db and os.path.exists(os.path.join(world_db, "CompetitionRegulation.bin")) else project.base
+        self.editor = TrophyEditor(mapping(project.recipe), competition_rows(db, project.base), long_help=True)
+        self.editor.note.setText(_("The world's new cups are listed after its first Build.") if db == project.base else "")
+        self.v.insertWidget(0, self.editor, 1)
+        self.scroll.hide()
+        self.table, self.find = self.editor.table, self.editor.find
+        self.b_pick, self.b_clear = self.editor.b_pick, self.editor.b_clear
+        self.setMinimumSize(860, 540)
+
+    @property
+    def trophies(self):
+        return self.editor.trophies
+
+    def fill(self):
+        self.editor.fill()
+
+    def current(self):
+        return self.editor.current()
+
+    def pick(self):
+        self.editor.pick()
+
+    def clear(self):
+        self.editor.clear()
+
+
+class GameEuropeDialog(Dialog):
+    """the recipe's game_europe: the European places of the game's own top divisions, in place of
+    the shipped ones"""
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "European places of the game's leagues")
+        self.tops = B.game_europe_tops(project.base)
+        try:
+            self.wholes = B.game_season_halves(project.base)   # Colombia, the MLS: the whole season
+        except (OSError, ValueError):
+            self.wholes = {}
+        self.modern = modern_conmebol(project)
+        self.places = {}
+        for k, v in (project.recipe.get("game_europe") or {}).items():
+            if str(k).isdigit():
+                self.places[int(k)] = [list(e) for e in v]
+        self.v.insertWidget(0, hint(_("Tick a league to give it its own places; the others keep the game's. "
+                                      "Places past a competition's room go to nobody (the Plan step says so).")))
+        body = QHBoxLayout()
+        self.list = QListWidget()
+        self.list.setFixedWidth(280)
+        for rid, name, _n, _s in self.tops:
+            self.list.addItem(name)
+        body.addWidget(self.list)
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        self.l_name = QLabel("")
+        self.l_name.setObjectName("cardtitle")
+        right.addWidget(self.l_name)
+        self.own = QCheckBox(_("Own places for this league"))
+        self.own.toggled.connect(self.toggle)
+        right.addWidget(self.own)
+        self.l_whose = hint("")
+        right.addWidget(self.l_whose)
+        self.table = EuropeTable([], 20, tall=True, modern=self.modern)
+        self.table.preset.hide()
+        right.addWidget(self.table, 1)
+        body.addLayout(right, 1)
+        self.v.insertLayout(1, body, 1)
+        # the counter (pepponeee 29.10.): every place of the world against what each league phase takes
+        self.recipe = project.recipe
+        self.l_count = hint("")
+        self.l_count.setToolTip(_("Places listed for each league phase (yours, the game's leagues', the title "
+                                  "holders') / the clubs it takes straight in. The game fills a gap with the next "
+                                  "clubs of England, Spain, Italy, Germany and France; places over go to the "
+                                  "competition's qualifying, or get none."))
+        self.v.insertWidget(2, self.l_count)
+        self.cur = -1
+        self.table.changed = self.count
+        self.scroll.hide()
+        self.list.currentRowChanged.connect(self.show_league)
+        self.list.setCurrentRow(0)
+        self.marks()
+        self.count()
+        self.setMinimumSize(980, 640)
+
+    def marks(self):
+        """a league with places of its own carries a dot in the list"""
+        for n, (rid, name, _c, _s) in enumerate(self.tops):
+            it = self.list.item(n)
+            it.setText(("●  " if rid in self.places else "    ") + name)
+            it.setForeground(QBrush(QColor(theme.ACCENT if rid in self.places else theme.TEXT)))
+
+    def whose(self, mine, rid=None, shipped=None):
+        if rid in self.wholes:
+            # leaguebuilder.game_season_totals, fl26swiss ssum_keep (Vicentico 04.11.2026)
+            self.l_whose.setText(_("The whole season: its places go by the tables of %s added together, "
+                                   "counted when the last one ends (until then, by the first). Give places "
+                                   "here or to one of the tournaments, not both.")
+                                 % " + ".join(self.wholes[rid]))
+            return
+        if mine:
+            self.l_whose.setText(_("Your places: they replace the game's for this league."))
+            return
+        sam = {r: (lib, libq) for r, lib, libq in fl26world.SAM_GAME}
+        if not shipped and rid in sam and self.modern:
+            # the modern CONMEBOL competitions take the game's Libertadores places away
+            # (leaguebuilder.modern_libertadores_recipe)
+            self.l_whose.setText(_("With the modern CONMEBOL competitions on, this league has no Libertadores "
+                                   "places of the game's. Tick the box above to give it its places."))
+        elif not shipped and rid in sam:
+            # The game keeps a South American league's vanilla Libertadores places in the exe,
+            # not in the access list shown here. They stay untouched until the user opts in.
+            self.l_whose.setText(_("The game gives this league its Libertadores places itself: group stage %s, "
+                                   "qualifying round %s. They are not in this table. Tick the box above to set "
+                                   "your own.") % sam[rid])
+        elif not shipped:
+            self.l_whose.setText(_("The game gives this league no places in this table. Tick the box above to "
+                                   "give it some."))
+        else:
+            self.l_whose.setText(_("The game's own places, shown for reference. Tick the box above to change them."))
+
+    def keep(self):
+        if 0 <= self.cur < len(self.tops) and self.own.isChecked():
+            self.places[self.tops[self.cur][0]] = self.table.places()
+
+    def count(self):
+        """the counter's line: the game's leagues (their own places or the game's), the new leagues'
+        places and the title holders'"""
+        if not hasattr(self, "l_count"):
+            return
+        places = dict(self.places)
+        if 0 <= self.cur < len(self.tops) and self.own.isChecked():
+            places[self.tops[self.cur][0]] = self.table.places()
+        comps = [e[2] for e in fl26world.HOLDERS]
+        for rid, _name, _clubs, shipped in self.tops:
+            comps += [int(c) for _p, c in (places[rid] if rid in places else shipped)]
+        for L in self.recipe.get("leagues") or []:
+            comps += [int(c) for _p, c in L.get("europe") or []]
+        counts = fl26world.europe_count([c for c in comps if c in fl26world.UEFA_LINE],
+                                        bool(self.recipe.get("uecl", True)))
+        self.l_count.setText(_("European places: %s") % fl26world.europe_count_text(counts))
+
+    def show_league(self, i):
+        self.keep()
+        self.cur = i
+        if not 0 <= i < len(self.tops):
+            return
+        rid, name, clubs, shipped = self.tops[i]
+        self.l_name.setText(name)
+        self.whose(rid in self.places, rid, shipped)
+        self.table.set_clubs(clubs)
+        mine = rid in self.places
+        self.own.blockSignals(True)
+        self.own.setChecked(mine)
+        self.own.blockSignals(False)
+        self.table.set_places(self.places[rid] if mine else shipped)
+        self.table.setEnabled(mine)
+        self.count()
+
+    def toggle(self, on):
+        if not 0 <= self.cur < len(self.tops):
+            return
+        rid, _name, _clubs, shipped = self.tops[self.cur]
+        if on:
+            self.places[rid] = self.table.places()
+        else:
+            self.places.pop(rid, None)
+            self.table.set_places(shipped)
+        self.table.setEnabled(on)
+        self.whose(on, rid, shipped)
+        self.marks()
+        self.count()
+
+    def ok(self):
+        self.keep()
+        self.result = {str(r): p for r, p in sorted(self.places.items())}
+        self.accept()
+
+
+class EuropeFirstDialog(Dialog):
+    """the recipe's europe_first: clubs picked by hand for the Champions, Europa and Conference
+    League phases of a new career's first season (AlexRufolo), and for its AFC Champions League
+    (mato 05.11.); a club of a new league ("<league>/<k>") or of the game (its team id)"""
+    help = ("Pick the clubs that play the league phase of the Champions League, Europa League and Conference "
+            "League in the first season of a new career.\n\n"
+            "Your clubs go in first; the game fills the rest of the 36 places as it always does. "
+            "With the summer qualifying on, part of the 36 are its winners: clubs past the direct places (28 in the Champions League, 20 in the other two) play the qualifying, from the play-off down. Leave a "
+            "competition empty and it is filled the usual way. From the second season on, the European places "
+            "of the leagues decide who goes.\n\n"
+            "The AFC Champions League column: in the first season the clubs of your Asian leagues have no "
+            "places yet, so the game puts its own Asian clubs in. The clubs you pick here take the places "
+            "of the game's extra Asian clubs (up to 32); the clubs of the game's own Asian leagues stay.\n\n"
+            "A club of the game must play in a league that season. Only a career started after Build gets "
+            "these clubs; a career you already play keeps its own.")
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "First-season European clubs")
+        self.labels, _aliases = Q.club_choices(project.recipe, project.base)
+        got = project.recipe.get("europe_first") or {}
+        self.picked = [[int(x) if str(x).isdigit() else x for x in got.get(key) or []]
+                       for key, _t in B.EUROPE_FIRST]
+        self.v.insertWidget(0, hint(_("Clubs for the league phases of a new career's first season. Your clubs "
+                                      "go in first, the game fills the rest; from the second season the "
+                                      "leagues' European places decide.")))
+        body = QHBoxLayout()
+        left = QVBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(_("Club, league or team ID"))
+        self.search.textChanged.connect(lambda *_a: self.fill())
+        left.addWidget(self.search)
+        self.pool = QListWidget()
+        self.pool.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.pool.setMinimumWidth(340)
+        left.addWidget(self.pool, 1)
+        adds = []
+        for c, (_key, title) in enumerate(B.EUROPE_FIRST):
+            b = QPushButton(_("Add to the %s") % _(title))
+            b.clicked.connect(lambda _c=False, c=c: self.add(c))
+            adds.append(b)
+        for b in adds:
+            left.addWidget(b)
+        body.addLayout(left, 1)
+        self.lists = []
+        for c, (_key, title) in enumerate(B.EUROPE_FIRST):
+            col = QVBoxLayout()
+            col.addWidget(QLabel(_(title)))
+            lw = QListWidget()
+            lw.setSelectionMode(QAbstractItemView.ExtendedSelection)
+            lw.setMinimumWidth(190)
+            col.addWidget(lw, 1)
+            rem = QPushButton(_("Remove"))
+            rem.clicked.connect(lambda _c=False, c=c: self.remove(c))
+            col.addWidget(rem)
+            self.lists.append(lw)
+            body.addLayout(col, 1)
+        self.v.insertLayout(1, body, 1)
+        self.scroll.hide()
+        self.fill()
+        self.show_picked()
+        self.setMinimumSize(1300, 600)
+
+    def label(self, ref):
+        return self.labels.get(ref, str(ref))
+
+    def fill(self):
+        q = self.search.text().strip().lower()
+        taken = {x for p in self.picked for x in p}
+        self.pool.clear()
+        for ref, text in sorted(self.labels.items(), key=lambda x: x[1].lower()):
+            if ref in taken or (q and q not in text.lower()):
+                continue
+            it = QListWidgetItem(text)
+            it.setData(Qt.UserRole, ref)
+            self.pool.addItem(it)
+
+    def show_picked(self):
+        for c, lw in enumerate(self.lists):
+            lw.clear()
+            for ref in self.picked[c]:
+                it = QListWidgetItem(self.label(ref))
+                it.setData(Qt.UserRole, ref)
+                lw.addItem(it)
+
+    def add(self, c):
+        refs = [it.data(Qt.UserRole) for it in self.pool.selectedItems()]
+        most = B.first_max(B.EUROPE_FIRST[c][0])
+        room = most - len(self.picked[c])
+        if len(refs) > room:
+            error(self, "First-season European clubs", _("It takes %d clubs; %d more fit.") % (most, room))
+            refs = refs[:room]
+        self.picked[c] += refs
+        self.fill()
+        self.show_picked()
+
+    def remove(self, c):
+        drop = {it.data(Qt.UserRole) for it in self.lists[c].selectedItems()}
+        self.picked[c] = [x for x in self.picked[c] if x not in drop]
+        self.fill()
+        self.show_picked()
+
+    def ok(self):
+        self.result = {key: list(p) for (key, _t), p in zip(B.EUROPE_FIRST, self.picked) if p}
+        self.accept()
+
+
+class UefaRankDialog(Dialog):
+    """the UEFA key (tools/uefakey.py): the world's European top divisions in order, strongest
+    first, and the places the key gives each; OK writes them into the leagues' European places"""
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "UEFA ranking")
+        self.project = project
+        self.fl27 = is_27(getattr(getattr(project, "app", None), "game", None))
+        on, off = uefakey.ranked(project.recipe, project.base)
+        self.v.insertWidget(0, hint(_("Put the countries in order, strongest first (drag, or Up / Down); untick a "
+                                      "league to give it no European place. OK gives every league its places by "
+                                      "UEFA's key, like UEFA's access list for 2024-27: the first 30 get places, "
+                                      "and the places of missing ranks go to the next clubs of the strongest leagues "
+                                      "in turn, so every competition stays full. You can still change any league's "
+                                      "places by hand afterwards.")))
+        body = QHBoxLayout()
+        left = QVBoxLayout()
+        self.list = QListWidget()
+        self.list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.list.setMinimumWidth(300)
+        for c, ticked in [(c, True) for c in on] + [(c, False) for c in off]:
+            it = QListWidgetItem("%s (%s)" % (c["name"], c["country"]))
+            it.setData(Qt.UserRole, c)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if ticked else Qt.Unchecked)
+            self.list.addItem(it)
+        left.addWidget(self.list, 1)
+        up, down, reset = QPushButton(_("Up")), QPushButton(_("Down")), QPushButton(_("UEFA's order"))
+        up.clicked.connect(lambda: self.move(-1))
+        down.clicked.connect(lambda: self.move(1))
+        reset.setToolTip(_("UEFA's association ranking for 2026-27"))
+        reset.clicked.connect(self.reset)
+        left.addWidget(row(up, down, reset))
+        body.addLayout(left)
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        body.addWidget(self.view, 1)
+        self.v.insertLayout(1, body, 1)
+        self.scroll.hide()
+        self.list.model().rowsMoved.connect(self.refresh)
+        self.list.itemChanged.connect(self.refresh)
+        self.refresh()
+        self.setMinimumSize(900, 520)
+
+    def leagues(self):
+        items = [self.list.item(i) for i in range(self.list.count())]
+        on = [it.data(Qt.UserRole) for it in items if it.checkState() == Qt.Checked]
+        off = [it.data(Qt.UserRole) for it in items if it.checkState() != Qt.Checked]
+        return on, off
+
+    def move(self, d):
+        i = self.list.currentRow()
+        j = i + d
+        if i < 0 or not 0 <= j < self.list.count():
+            return
+        it = self.list.takeItem(i)
+        self.list.insertItem(j, it)
+        self.list.setCurrentRow(j)
+        self.refresh()
+
+    def reset(self):
+        items = [self.list.takeItem(0) for _i in range(self.list.count())]
+        items.sort(key=lambda it: (uefakey.default_rank(it.data(Qt.UserRole)["country"]),
+                                   not it.data(Qt.UserRole)["game"], it.data(Qt.UserRole)["name"]))
+        for it in items:
+            self.list.addItem(it)
+        self.refresh()
+
+    def refresh(self, *_a):
+        on, off = self.leagues()
+        tiers = {}
+        _places, _seed, notes = uefakey.assign(on, tiers, fl27=self.fl27)
+        lines = [tr(l) for l in uefakey.table(on, tiers)]          # English in uefakey: "log" rules
+        lines += ["", _("Not ranked, no European place: %s") % ", ".join(c["name"] for c in off)] if off else []
+        lines += [""] + [tr(n) for n in notes] if notes else []
+        self.view.setPlainText("\n".join(lines))
+
+    def ok(self):
+        on, off = self.leagues()
+        self.notes = uefakey.apply(self.project.recipe, on, off, fl27=self.fl27)
+        self.accept()
+
+
+class LeagueOrderDialog(Dialog):
+    """the order of the countries in Select Team and the Kick Off list (the recipe's
+    country_order, leaguebuilder.country_rank): by continent as the game has it, A-Z, or the
+    user's own"""
+
+    MODES = [("continent", "By continent (the game's order)"), ("az", "Every country A-Z"),
+             ("custom", "My own order")]
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "League order")
+        self.project = project
+        r = project.recipe
+        self.every = [nm for nm, _c in B.order_countries(r, project.base, B.confederations(project.base))]
+        want = r.get("country_order")
+        mode = "az" if want == "az" else "custom" if isinstance(want, list) and want else "continent"
+        self.v.insertWidget(0, hint(_("The order of the countries in Master League's Select Team and in the "
+                                      "Kick Off / Edit team list. A country's leagues stay together, top division "
+                                      "first. The club competitions, the \"Other\" groups and Classic Teams come "
+                                      "after the countries. Germany, the USA and Japan are in the "
+                                      "\"Other\" groups of Select Team, so they move only in Kick Off. Build the "
+                                      "world again to use the new order.")))
+        self.mode = QComboBox()
+        for k, text in self.MODES:
+            self.mode.addItem(_(text), k)
+        self.mode.setCurrentIndex([k for k, _t in self.MODES].index(mode))
+        self.list = QListWidget()
+        self.list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.list.setMinimumWidth(300)
+        start = [nm for nm in want if nm in self.every] if mode == "custom" else []
+        self.custom = start + [nm for nm in self.every if nm not in start]
+        self.up, self.down = QPushButton(_("Up")), QPushButton(_("Down"))
+        self.up.clicked.connect(lambda: self.move(-1))
+        self.down.clicked.connect(lambda: self.move(1))
+        box = QVBoxLayout()
+        box.addWidget(row(QLabel(_("Order")), self.mode, "stretch"))
+        box.addWidget(self.list, 1)
+        box.addWidget(row(self.up, self.down, "stretch"))
+        self.v.insertLayout(1, box, 1)
+        self.scroll.hide()
+        self.mode.currentIndexChanged.connect(self.show_mode)
+        self.list.model().rowsMoved.connect(self.keep)
+        self.show_mode()
+        self.setMinimumSize(420, 560)
+
+    def names(self):
+        return [self.list.item(i).text() for i in range(self.list.count())]
+
+    def keep(self, *_a):
+        if self.mode.currentData() == "custom":
+            self.custom = self.names()
+
+    def show_mode(self, *_a):
+        m = self.mode.currentData()
+        seq = sorted(self.every, key=str.lower) if m == "az" else self.custom if m == "custom" else self.every
+        self.list.clear()
+        self.list.addItems(seq)
+        own = m == "custom"
+        self.list.setDragEnabled(own)
+        self.up.setEnabled(own)
+        self.down.setEnabled(own)
+
+    def move(self, d):
+        i = self.list.currentRow()
+        j = i + d
+        if i < 0 or not 0 <= j < self.list.count():
+            return
+        it = self.list.takeItem(i)
+        self.list.insertItem(j, it)
+        self.list.setCurrentRow(j)
+        self.keep()
+
+    def ok(self):
+        m = self.mode.currentData()
+        self.result = None if m == "continent" else "az" if m == "az" else self.names()
+        self.accept()
+
+
+class GameSeasonsDialog(Dialog):
+    """the game's February-December countries that play August-May instead (the recipe's
+    game_seasons, leaguebuilder.GAME_SEASONS; Gu 2026-10-07, the J.League from 2026/27)"""
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "Seasons of the game's leagues")
+        self.project = project
+        have = set(B.august_countries(project.recipe))
+        self.v.insertWidget(0, hint(_("These countries of the game play February to December. Tick one to "
+                                      "make its leagues play August to May, like Europe: the season starts in "
+                                      "August, promotion and relegation in summer, its cups on August-May "
+                                      "dates, and continental places from the table that ended in May. A "
+                                      "division of yours below one of these leagues follows it. Experimental. "
+                                      "Build the world again and start a new career to use it.")))
+        self.boxes = {}
+        box = QVBoxLayout()
+        for c in sorted(B.GAME_SEASONS):
+            cb = QCheckBox(c)
+            cb.setChecked(c in have)
+            self.boxes[c] = cb
+            box.addWidget(cb)
+        box.addStretch(1)
+        self.v.insertLayout(1, box, 1)
+        self.scroll.hide()
+        self.setMinimumSize(420, 340)
+
+    def ok(self):
+        self.result = [c for c, cb in self.boxes.items() if cb.isChecked()]
+        self.accept()
+
+
+class ConmebolAssociationsDialog(Dialog):
+    """Dynamic CONMEBOL sources for countries that have no playable top division in this world.
+
+    The recipe remains {country: [[rank, competition], ...]}; a rank is resolved to a real club
+    at runtime, never to a team id stored by Mod Studio.
+    """
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "CONMEBOL countries without a league")
+        ids = B.country_ids(project.base)
+        conf = B.confederations(project.base)
+        game = B.game_top_division_countries(project.base)
+        ours = {L.get("country") for L in project.recipe.get("leagues") or []
+                if L.get("above") in (None, "") and not L.get("others") and not L.get("exhibition")}
+        self.names = {i: n for n, i in ids}
+        self.assocs = []
+        for name, country in ids:
+            if conf.get(country) != 4 or country in game or name in ours:
+                continue
+            try:
+                capacity = B.association_club_capacity(project.base, country)
+            except (OSError, ValueError):
+                capacity = 0
+            self.assocs.append((country, name, capacity))
+        self.assocs.sort(key=lambda x: x[1].lower())
+
+        by_name = {n.lower(): i for n, i in ids}
+        self.places = {}
+        for key, rows in (project.recipe.get("conmebol_associations") or {}).items():
+            country = int(key) if str(key).strip().isdigit() else by_name.get(str(key).strip().lower())
+            if country in {a[0] for a in self.assocs}:
+                self.places[country] = [list(e) for e in (rows or [])]
+
+        self.v.insertWidget(0, hint(_(
+            "Places for South American countries that have no league in this world: the country's clubs of "
+            "Other Latin American teams, ranked when the season starts. They count with the leagues' places "
+            "towards the field the modern CONMEBOL competitions need; no country has to have any. A rank the "
+            "country has no club for stays empty, it is not given to another country.")))
+        body = QHBoxLayout()
+        self.list = QListWidget()
+        self.list.setFixedWidth(320)
+        for _country, name, capacity in self.assocs:
+            self.list.addItem("%s  (%s)" % (name, _("%d clubs") % capacity))
+        body.addWidget(self.list)
+        right = QVBoxLayout()
+        self.l_name = QLabel("")
+        self.l_name.setObjectName("cardtitle")
+        right.addWidget(self.l_name)
+        self.own = QCheckBox(_("Own places for this association"))
+        self.own.toggled.connect(self.toggle)
+        right.addWidget(self.own)
+        self.l_whose = hint("")
+        right.addWidget(self.l_whose)
+        allowed_ids = {3, 9} | set(fl26world.CONMEBOL_STAGE_IDS)
+        allowed = [(c, n) for c, n in fl26world.COMPETITIONS if c in allowed_ids]
+        self.table = EuropeTable([], B.FINAL_ASSOC_RANK, tall=True, competitions=allowed,
+                                 cup_winner=False, position_label="Association rank", modern=True)
+        self.table.preset.hide()
+        right.addWidget(self.table, 1)
+        body.addLayout(right, 1)
+        self.v.insertLayout(1, body, 1)
+        self.scroll.hide()
+        self.cur = -1
+        self.list.currentRowChanged.connect(self.show_assoc)
+        if self.assocs:
+            self.list.setCurrentRow(0)
+        else:
+            self.own.setEnabled(False)
+            self.table.setEnabled(False)
+            self.l_whose.setText(_("Every South American country has a league in this world."))
+        self.marks()
+        self.setMinimumSize(980, 640)
+
+    def marks(self):
+        for n, (country, name, capacity) in enumerate(self.assocs):
+            it = self.list.item(n)
+            it.setText(("●  " if country in self.places else "    ") +
+                       "%s  (%s)" % (name, _("%d clubs") % capacity))
+            it.setForeground(QBrush(QColor(theme.ACCENT if country in self.places else theme.TEXT)))
+
+    def keep(self):
+        if 0 <= self.cur < len(self.assocs) and self.own.isChecked():
+            self.places[self.assocs[self.cur][0]] = self.table.places()
+
+    def show_assoc(self, i):
+        self.keep()
+        self.cur = i
+        if not 0 <= i < len(self.assocs):
+            return
+        country, name, capacity = self.assocs[i]
+        self.l_name.setText(name)
+        mine = country in self.places
+        self.own.blockSignals(True)
+        self.own.setChecked(mine)
+        self.own.blockSignals(False)
+        self.table.set_places(self.places[country] if mine else [])
+        self.table.setEnabled(mine)
+        self.l_whose.setText(_("This country has %d clubs of the game that can play. A rank past them stays "
+                               "empty.") % capacity)
+
+    def toggle(self, on):
+        if not 0 <= self.cur < len(self.assocs):
+            return
+        country, _name, _capacity = self.assocs[self.cur]
+        if on:
+            self.places[country] = self.table.places()
+        else:
+            self.places.pop(country, None)
+            self.table.set_places([])
+        self.table.setEnabled(on)
+        self.marks()
+
+    def ok(self):
+        self.keep()
+        self.result = {self.names[c]: p for c, p in sorted(self.places.items(), key=lambda kv: self.names[kv[0]].lower())
+                       if p}
+        self.accept()
+
+
+class SouthAmericaDialog(Dialog):
+    """GitHub #71: every South American league's Libertadores, qualifying and Copa Sudamericana
+    places, the game's leagues and the world's own, as Check the plan lists them; and the switch
+    for the modern CONMEBOL competitions (PR #146, vmardonesdev): Libertadores qualifying in three
+    phases, a Copa Sudamericana with a first stage and a play-off, the Recopa Sudamericana. Off, a
+    world builds the classic competitions exactly as before 0.2.5 (review of #146: a world with
+    Libertadores places became a modern one Build refused). A place only the modern ones have
+    keeps them on; switching them off takes such places out, after asking"""
+    help = ("Modern CONMEBOL competitions off (every world before 0.2.5): the game's Copa Libertadores "
+            "with its qualifying round, and a Copa Sudamericana of 32 clubs in eight groups when leagues have "
+            "places in it. The list shows who goes where.\n\n"
+            "On: Libertadores qualifying in three phases (phase 1: 6 clubs, phase 2: 13 clubs and the three "
+            "phase-1 winners, phase 3: the eight phase-2 winners), a Copa Sudamericana with a first stage of "
+            "32 clubs and a play-off after the groups, and the Recopa Sudamericana in February. The game's "
+            "South American leagues then have no Libertadores places of their own: give them theirs in "
+            "European places of the game's leagues. Build wants the whole field: 26 Libertadores group places, "
+            "13 in phase 2, 6 in phase 1, 12 Sudamericana group places and 32 in its first stage, from any "
+            "South American leagues you like.\n\n"
+            "Switching them off takes out the places only they have; Libertadores, qualifying and Sudamericana "
+            "places stay.")
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "South American places")
+        self.project = project
+        self.v.insertWidget(0, hint(_("Which positions go to the Copa Libertadores, its qualifying round and the "
+                                      "Copa Sudamericana, for the game's South American leagues and yours. The "
+                                      "game's Libertadores places are its own; the Copa Sudamericana is built by "
+                                      "Mod Studio, your leagues' places first, then the game's leagues in turn.")))
+        self.modern = QCheckBox(_("Modern CONMEBOL competitions"))
+        self.modern.setToolTip(_("Libertadores qualifying in three phases, a Copa Sudamericana with a first stage "
+                                 "and a play-off, and the Recopa Sudamericana. Off: the classic competitions, "
+                                 "as every world before 0.2.5 has them"))
+        self.modern.setChecked(modern_conmebol(project))
+        self.modern.toggled.connect(self.show_places)
+        self.v.insertWidget(1, self.modern)
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        self.v.insertWidget(2, self.view, 1)
+        self.scroll.hide()
+        self.show_places()
+        self.setMinimumSize(900, 500)
+
+    def show_places(self, _on=None):
+        self.view.setPlainText("\n".join(self.modern_lines() if self.modern.isChecked() else self.classic_lines()))
+
+    def classic_lines(self):
+        own, names, clubs = [], {}, {}
+        for L in self.project.recipe["leagues"]:
+            n = L.get("name") or "?"
+            names[n], clubs[n] = n, L.get("clubs") or 0
+            for pos, comp in L.get("europe") or []:
+                own.append(("", 0, comp, n) if pos == B.CUP_WINNER else (n, pos, comp, 0))
+        cups, _notes = B.ccup_plan(own, clubs)
+        # the builder's lines are English (the command line prints them); the language file's
+        # "log" rules put them in the user's language, as the Build log's
+        return [tr(l)[4:] for l in B.samerica_lines(own, names, cups)[1:]]
+
+    def modern_lines(self):
+        """the places of the modern competitions, counted against the field Build wants"""
+        project = self.project
+        recipe = dict(project.recipe, conmebol=B.CONMEBOL_MODERN)
+        try:
+            effective = B.modern_libertadores_recipe(recipe, project.base)
+            gtops = {rid: name for rid, name, _clubs, _shipped in B.game_europe_tops(project.base)}
+        except (OSError, ValueError, B.BuildError):
+            effective, gtops = recipe, {}
+        names = dict(continental_place_choices(fl26world.COMPETITIONS, True))
+        modern_ids = {3, 9, fl26world.LIB_F1, fl26world.LIB_F2, fl26world.LIB_F3, fl26world.SUD_FIRST}
+        rows = []
+
+        def add(source, pos, comp, kind="position"):
+            try:
+                pos, comp = int(pos), int(comp)
+            except (TypeError, ValueError):
+                return
+            if comp in modern_ids or comp == 4:
+                rows.append((source, pos, comp, kind))
+
+        for L in recipe.get("leagues") or []:
+            if project.confeds.get(L.get("country")) != 4:
+                continue
+            for pos, comp in L.get("europe") or []:
+                add(L.get("name") or "?", pos, comp)
+        for key, places in (effective.get("game_europe") or {}).items():
+            if not str(key).isdigit():
+                continue
+            source = gtops.get(int(key), _("regulation %d") % int(key))
+            for pos, comp in places or []:
+                add(source, pos, comp)
+        for country, places in (effective.get("conmebol_associations") or {}).items():
+            for pos, comp in places or []:
+                add(_("%s (country without a league)") % country, pos, comp, "rank")
+
+        counts = {c: 0 for c in (3, fl26world.LIB_F1, fl26world.LIB_F2, fl26world.LIB_F3, 9, fl26world.SUD_FIRST)}
+        legacy = 0
+        for _source, _pos, comp, _kind in rows:
+            if comp in counts:
+                counts[comp] += 1
+            elif comp == 4:
+                legacy += 1
+        expected = (
+            (3, 26, _("Libertadores groups")),
+            (fl26world.LIB_F2, 13, _("Libertadores phase 2")),
+            (fl26world.LIB_F1, 6, _("Libertadores phase 1")),
+            (fl26world.LIB_F3, 0, _("Libertadores phase 3 (only the phase-2 winners)")),
+            (9, 12, _("Copa Sudamericana groups")),
+            (fl26world.SUD_FIRST, 32, _("Copa Sudamericana first stage")),
+        )
+        complete = not legacy and all(counts[c] == want for c, want, _label in expected)
+        lines = [_("The field is complete: Build can make the modern competitions.") if complete
+                 else _("The field is not complete yet: Build refuses the world until it is."), "",
+                 _("Places, of the ones the modern competitions need:")]
+        for comp, want, label in expected:
+            got = counts[comp]
+            lines.append("  %s: %d / %d  %s" % (label, got, want, _("OK") if got == want else _("CHECK")))
+        if legacy:
+            lines += ["", _("Places in Libertadores qualifying: %d  CHECK") % legacy,
+                      _("The modern competitions have no such round: use phase 1 or phase 2 instead.")]
+        lines += ["", _("Filled by the competitions themselves, not by places:"),
+                  "  " + _("Libertadores phase 2 winners -> phase 3"),
+                  "  " + _("Libertadores phase 3 winners -> Libertadores groups"),
+                  "  " + _("Libertadores phase 3 losers -> Sudamericana groups"),
+                  "  " + _("Libertadores and Sudamericana winners -> the Recopa Sudamericana")]
+        if rows:
+            lines += ["", _("Places:")]
+            by_source = {}
+            for source, pos, comp, kind in rows:
+                by_source.setdefault(source, []).append((pos, comp, kind))
+            for source in sorted(by_source, key=str.lower):
+                lines.append(source + ":")
+                for pos, comp, kind in sorted(by_source[source], key=lambda e: (e[0] == B.CUP_WINNER, e[0], e[1])):
+                    where = (_("cup winner") if pos == B.CUP_WINNER and kind == "position" else
+                             _("rank %d") % pos if kind == "rank" else _("position %d") % pos)
+                    label = _(names.get(comp) or dict(fl26world.COMPETITIONS).get(comp) or str(comp))
+                    lines.append("  %s -> %s" % (where, label))
+        return lines
+
+    def ok(self):
+        r = self.project.recipe
+        on = self.modern.isChecked()
+        changed = set_modern_mode(r, on, lambda n: ask(self, "South American places", _(MODERN_WARNING) % n))
+        if changed is None:
+            return
+        if changed:
+            self.project.touch()
+        self.accept()
+
+
+class GameCupsDialog(Dialog):
+    """Compatibility wrapper; the page and dialog use the same editor and serialization."""
+    def __init__(self, parent, project):
+        super().__init__(parent, "Cups of the game's countries")
+        from .cup_editors import GameCupsEditor
+        self.editor = GameCupsEditor(self, project)
+        self.v.insertWidget(0, self.editor, 1)
+        self.scroll.hide()
+        self.cups = []
+        self.resize(1050, 580)
+
+    def ok(self):
+        self.cups = self.editor.value()
+        self.accept()
+
+
+class OurCupsDialog(Dialog):
+    def __init__(self, parent, project):
+        super().__init__(parent, "Cups of our countries")
+        from .cup_editors import OurCupsEditor
+        self.editor = OurCupsEditor(self, project)
+        self.v.insertWidget(0, self.editor, 1)
+        self.scroll.hide()
+        self.resize(1050, 580)
+
+    def ok(self):
+        self.editor.apply(self.editor.project.recipe)
+        self.accept()
+
+
+class PasteDialog(Dialog):
+    def __init__(self, parent, lines, title="Paste club names", instruction="One club per line, in order."):
+        super().__init__(parent, title)
+        self.v.insertWidget(0, QLabel(_(instruction)))
+        self.text = QPlainTextEdit("\n".join(lines))
+        self.text.setMinimumSize(360, 380)
+        self.v.insertWidget(1, self.text)
+        self.result = None
+
+    def ok(self):
+        r = [x.strip() for x in self.text.toPlainText().splitlines()]
+        while r and not r[-1]:
+            r.pop()
+        self.result = r
+        self.accept()
+
+
+class PasteClubFieldDialog(PasteDialog):
+    """An exact list: blank rows keep their place and clear the corresponding override."""
+
+    def __init__(self, parent, lines, manager=False, original_count=0):
+        self.manager = manager
+        self.count = len(lines)
+        self.title = "Paste manager names" if manager else "Paste short names"
+        super().__init__(parent, [], self.title, "One value per line, in displayed club order. Blank = default.")
+        self.include_original = None
+        if original_count:
+            self.include_original = QCheckBox(_("Include original game clubs"))
+            self.v.insertWidget(1, self.include_original)
+            self.expected = QLabel()
+            self.v.insertWidget(2, self.expected)
+
+            def update_count():
+                self.count = len(lines) if self.include_original.isChecked() else len(lines) - original_count
+                self.expected.setText(_("Expected manager names: %d" if manager else
+                                        "Expected short names: %d") % self.count)
+
+            self.include_original.toggled.connect(update_count)
+            update_count()
+
+    def ok(self):
+        text = self.text.toPlainText()
+        rows = [x.strip() for x in text.split("\n")] if text else []
+        # Accept a final line ending from the clipboard, without dropping blank club rows.
+        if len(rows) == self.count + 1 and not rows[-1]:
+            rows.pop()
+        if len(rows) != self.count:
+            error(self, self.title, _("%d values for %d clubs: enter exactly one value per club.")
+                  % (len(rows), self.count))
+            return
+        for i, value in enumerate(rows):
+            if self.manager:
+                problem = B.mkcoaches.name_problem(value)
+                valid = problem is None
+                problem = _(problem) if problem else ""
+            else:
+                valid = (not value or (len(value) <= 3 and all(c.isalnum() for c in value)
+                                       and bool(B.short_name(value)) and len(B.ascii_letters(value)) <= 3))
+                problem = _("Short names take up to three letters or digits only.")
+            if not valid:
+                error(self, self.title, _("Line %d: %s") % (i + 1, problem))
+                return
+        self.result = rows if self.manager else [B.short_name(x) for x in rows]
+        self.accept()
+
+
+class BuilderPage(Page):
+    """a League Builder page: a banner and a button when the game's tables are not there"""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.project = app.project
+        self.project.tables_changed.connect(self._tables)
+
+    def need_tables(self, offer=False):
+        """True when there are no game tables; offer: also ask to open Settings (an action that needs them)"""
+        if self.project.base is None:
+            self.say(_("The game's tables are not unpacked yet. Mod Studio does it by itself when it starts; "
+                       "you can also do it in Settings > Unpack the game's tables."), "warn")
+            if offer and ask(self, "Game tables", _(
+                    "Mod Studio has no game tables on this PC yet (the game's list of clubs, leagues and "
+                    "players). It needs them once on every PC, and again after a game update.\n\n"
+                    "Open Settings and click \"Unpack the game's tables\" now?")):
+                self.app.open_page("Settings")
+            return True
+        return False
+
+    def _tables(self):
+        if self.project.base is not None:
+            self.say("")
+        self.refresh()
+
+
+class NewLeagues(BuilderPage):
+    title = "New leagues"
+    hint = ("Leagues to add to the game. Each gets its clubs at once, with full squads and a manager; "
+            "name them on the Clubs page, change their players on the Players page, then Build.")
+    help = ("What the buttons do:\n"
+            "- Add league: a new league; its clubs are made for you.\n"
+            "- Add lower tier: a league one division below the selected one, with promotion and relegation "
+            "between the two.\n"
+            "- Edit / Remove: change or delete the selected league. Ctrl+click, Shift+click or Ctrl+A picks "
+            "several leagues, and Remove (or the Delete key) deletes them together.\n"
+            "- Pre-season cups: small friendly tournaments of 4 or 8 clubs in July.\n"
+            "- Cups of the game's countries: a league cup (like the Carabao Cup) for the game's own leagues, "
+            "and a super cup where the game has none.\n"
+            "- European places of the game's leagues: which positions of the Premier League, LaLiga ... go to "
+            "which European competition.\n"
+            "- First-season European clubs: pick by hand who plays the Champions, Europa and Conference "
+            "League in a new career's first season.\n"
+            "- UEFA ranking: put the European countries in order and every league gets its European places by "
+            "UEFA's rules.\n"
+            "- South American places: shows who goes to the Libertadores and the Copa Sudamericana, and "
+            "switches the modern CONMEBOL competitions on or off (Libertadores phases, Sudamericana first "
+            "stage, Recopa).\n"
+            "- CONMEBOL countries without a league: with the modern competitions, places for South American "
+            "countries that have no league in the world.\n"
+            "- Competition names: new names and logos for cups and continental competitions.\n"
+            "- League order: the order of the countries in Select Team and Kick Off -- by continent, A-Z "
+            "or your own.\n"
+            "- Seasons of the game's leagues: Japan, China, Brazil, Chile or Saudi Arabia August to May "
+            "(experimental).\n"
+            "- World name: the folder the world is built into.")
+
+    zip_notice = True       # B487c: Make it editable... does not carry these changes (ui.Page)
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.action("Add league", self.add, "primary")
+        self.action("Add lower tier", self.add_lower, tip="A new league one division below the selected one: "
+                    "same country, clubs and format, with promotion and relegation between the two")
+        self.action("Edit", self.edit)
+        self.action("Remove", self.remove, "danger", tip="Several leagues at once: Ctrl+click or Shift+click "
+                    "them (Ctrl+A for all), then Remove or the Delete key")
+        self.action("Pre-season cups", self.preseason, tip="Friendly knockouts of 4 or 8 invited clubs in "
+                    "July, before the season")
+        self.action("Cups of the game's countries", self.game_cups, tip="A league cup (the Carabao Cup) for "
+                    "leagues of the game, and a super cup where the game has none")
+        self.action("European places of the game's leagues", self.game_europe, tip="Which positions of the "
+                    "Premier League, LaLiga ... go to which European competition, in place of the game's list")
+        self.action("First-season European clubs", self.europe_first, tip="Pick by hand the clubs of the "
+                    "Champions, Europa and Conference League in a new career's first season")
+        self.action("UEFA ranking", self.uefa_rank, tip="Put the European countries in order and every league "
+                    "gets its European places by UEFA's key")
+        self.action("South American places", self.samerica, tip="Which positions of every South American "
+                    "league, the game's and yours, go to the Libertadores, its qualifying and the Sudamericana; "
+                    "and the modern CONMEBOL competitions on or off")
+        self.action("CONMEBOL countries without a league", self.conmebol_associations,
+                    tip="With the modern CONMEBOL competitions: places for South American countries that have no "
+                    "league in this world")
+        self.action("Competition names", self.competition_names, tip="New names and logos for the cups and "
+                    "continental competitions of the game, and for the continental cups the world builds")
+        self.action("Trophies", self.trophies, tip="A trophy folder of your own for a competition: FL26's "
+                    "Entrance.lua shows it in the game")
+        self.action("League order", self.league_order, tip="The order of the countries in Select Team and the "
+                    "Kick Off list: by continent as the game has it, A-Z, or your own")
+        self.action("Seasons of the game's leagues", self.game_seasons, tip="Experimental: the game's "
+                    "February-December leagues (Japan, China, Brazil, Chile, Saudi Arabia) August to May")
+        # 0.2.4: thirteen buttons do not fit next to the title; they go under it and wrap
+        from ..ui import FlowLayout
+        flow_w = QWidget()
+        flow = FlowLayout(flow_w)
+        buttons = [self.actions.itemAt(i).widget() for i in range(self.actions.count())]
+        for w in buttons:
+            if isinstance(w, QPushButton):
+                self.actions.removeWidget(w)
+                flow.addWidget(w)
+        self.outer.insertWidget(1, flow_w)
+        top = QHBoxLayout()
+        top.addWidget(QLabel(_("World name")))
+        self.world = QLineEdit()
+        self.world.setFixedWidth(240)
+        self.world.editingFinished.connect(self.set_world)
+        top.addWidget(self.world)
+        top.addWidget(hint(_("the folder your leagues are built into; it must start with _FL26")))
+        top.addStretch(1)
+        for text, d in (("Move up", -1), ("Move down", 1)):
+            b = QPushButton(_(text))
+            b.clicked.connect(lambda _c=False, d=d: self.move(d))
+            top.addWidget(b)
+        self.outer.addLayout(top)
+        self.tree = QTreeWidget()
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setIconSize(QSize(28, 28))
+        # the order and where each league shows in Select Team (GitHub #101, victormican: "to test the
+        # limits and the order")
+        self.tree.setHeaderLabels([_("League"), _("League ID"), _("Country"), _("Clubs"), _("Format"),
+                                   _("Division"), _("Up / down"), _("Europe"), _("Players changed"), "#",
+                                   _("Select Team")])
+        self.tree.headerItem().setToolTip(1, _("The league's competition id in the game (the one its logo "
+                                               "file uses), given at Build"))
+        self.tree.headerItem().setToolTip(9, _("The league's place in the order (Move up / Move down): the first "
+                                               "ones get a place in Select Team"))
+        self.tree.headerItem().setToolTip(10, _("Where the last Build put the league in Select Team. Pick a group "
+                                                "of the game's here and the league takes its place"))
+        for c, w in enumerate((240, 80, 150, 60, 170, 230, 80, 150, 110, 40)):
+            self.tree.setColumnWidth(c, w)
+        self.tree.header().moveSection(9, 0)        # "#" shown first, as asked
+        self.tree.itemDoubleClicked.connect(lambda *a: self.edit())
+        # several leagues at once: Ctrl+click, Shift+click, Ctrl+A, then Remove or Delete
+        # (I know?, 2026-10-04: "can u do ctrl+a so i dont have to delete all of them one by one")
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        QShortcut(QKeySequence.Delete, self.tree, self.remove, context=Qt.WidgetShortcut)
+        self.outer.addWidget(self.tree, 1)
+        self.foot = hint("")
+        self.outer.addWidget(self.foot)
+        # (the world's name at once: Build reads it from here, set_world)
+        self.project.changed.connect(self.on_change(
+            self.refresh, now=lambda: self.world.setText(self.project.recipe.get("world", ""))))
+
+    def shown(self):
+        self.need_tables()
+        self.refresh()
+
+    def plan_read(self):
+        """the world's plan came in (built_plan then=, B480): its ids and places shown"""
+        if self.isVisible():
+            self.refresh()
+
+    def set_world(self):
+        w = self.world.text().strip()
+        if w != self.project.recipe.get("world"):
+            # B295 (pepponeee98 30.10.): this field took "_FL26MyWorld 1.4B", which Rename world
+            # refuses -- the same rules for a name here
+            from .. import worlds as WL
+            why = WL.name_form(w)
+            if not why and self.project.copy_taken(w):
+                # B399: the next autosave would go into that other world's recipe copy
+                why = _("Mod Studio keeps the recipe of another world called %s. Pick another name.") % w
+            if why:
+                self.say(why, "err")
+                self.world.setText(self.project.recipe.get("world", ""))
+                return
+            self.project.recipe["world"] = w
+            self.project.touch()
+
+    def refresh(self):
+        r = self.project.recipe
+        self.world.setText(r.get("world", ""))
+        cur = self.selected()
+        # antonimus_ 25.11.2026: after Remove the list jumped back to its top -- it stays where it was
+        top = self.tree.verticalScrollBar().value()
+        self.tree.clear()
+        items, boxes = [], []
+        names = dict(self.project.parents)
+        pl = self.project.players()
+        plan = built_plan(self.app.game, r.get("world"), then=self.plan_read)
+        order = [L["name"] for L in r["leagues"] if not L.get("others")]
+        was = [p.get("name") for p in (plan or {}).get("leagues") or []]
+        for i, L in enumerate(r["leagues"]):
+            up = L.get("above")
+            div = _("top") if up in (None, "") else _("below %s") % (names.get(up, up) if isinstance(up, int) else up)
+            t = tier_of(self.project, up)
+            if t:
+                div = "%d  (%s)" % (t, div)
+            n = sum(changed_players(pl.get("%s/%d" % (L["name"], k)), L.get("newlife")) for k in range(L.get("clubs", 0)))
+            b = built_league(self.app.game, r.get("world"), L, plan or {})
+            # A league the last Build did not make has no id yet, and is not in the game either
+            # (Amir, 2026-09-28: a second division added after the build, blank id, "the game
+            # reads only the first league"). Say so rather than leave the cell empty.
+            cid = str(b["cid"]) if b.get("cid") is not None else (_("not built yet") if plan else "")
+            fmt = fmt_text(L)
+            if L.get("others"):              # clubs in no league: no competition, no id, no division
+                cid, div, fmt = "", _("no league"), others_labels().get(L["others"], L["others"])
+            num, seen = ("", others_labels().get(L["others"], L["others"])) if L.get("others") else                 (str(order.index(L["name"]) + 1), select_team_text(L, b, plan))
+            # B161 (vmican 19.10.): a league renamed since the last Build is found under the name it
+            # was built as (b), not under its new one -- was.index(new name) raised here, and with it
+            # Remove, Edit and Add lower tier on the Leagues page did nothing for every league
+            if seen and b and b.get("name") in was and was.index(b["name"]) != order.index(L["name"]):
+                seen += "  *"                 # the order changed since: the next Build may move it
+            it = QTreeWidgetItem([L["name"], cid,
+                                  L.get("country", ""), str(L.get("clubs", "")), fmt, div,
+                                  str(L.get("exchange", 3)) if up not in (None, "") else "", europe_text(L),
+                                  str(n) if n else "", num, seen])
+            if seen.endswith("*"):
+                it.setToolTip(10, _("The order changed since the last Build: Build again to see where it goes."))
+            if b.get("rid") is not None:
+                it.setToolTip(1, _("competition %s, regulation %s") % (b.get("cid"), b["rid"]))
+            elif plan and not L.get("others"):
+                it.setToolTip(1, _("Added or renamed since the last Build: press Build to put it in the game."))
+            pm = pixmap(L.get("logo"), 28)
+            if pm:
+                it.setIcon(0, pm)
+            it.setData(0, Qt.UserRole, i)
+            items.append(it)
+            if not L.get("others") and not L.get("exhibition"):
+                def box(it=it, L=L, seen=seen, b=b):
+                    self.tree.setItemWidget(it, 10, place_box(self, L, seen, b))
+                    it.setText(10, "")
+                boxes.append(box)
+        # all the rows at once (one by one a row cost 12 ms: 3.7 s for 317 leagues), then the
+        # combos: the rows on screen now, the rest while the window goes on answering
+        self.tree.addTopLevelItems(items)
+        in_steps(self, "places", boxes)
+        n = self.tree.topLevelItemCount()
+        if cur is not None and n:
+            # the row a removed league was on: the next league, or the last one
+            self.tree.setCurrentItem(self.tree.topLevelItem(min(cur, n - 1)))
+        self.tree.verticalScrollBar().setValue(top)
+        clubs = sum(B.new_club_count(L) for L in r["leagues"])
+        self.foot.setText(_("%d new leagues, %d new clubs.") % (len(r["leagues"]), clubs)
+                          + ("   " + _("Saved in: %s") % self.project.path if self.project.path else ""))
+
+    _pick = None            # the league (recipe index) a button of the Leagues page is for (on_ours)
+
+    def selected(self):
+        if self._pick is not None:
+            return self._pick
+        it = self.tree.currentItem()
+        return it.data(0, Qt.UserRole) if it else None
+
+    def add(self):
+        if self.need_tables(True):
+            return
+        d = LeagueDialog(self, self.project)
+        if d.finish():
+            self.project.recipe["leagues"].append(d.league)
+            self.project.touch()
+
+    def add_lower(self):
+        """a league under the selected one, filled in from it: only the name is left to give"""
+        if self.need_tables(True):
+            return
+        i = self.selected()
+        if i is None:
+            self.say(_("Select the league the new one goes under, then Add lower tier. To go under one of "
+                       "the game's own leagues, use Add league and pick it at Division."), "warn")
+            return
+        up = self.project.recipe["leagues"][i]
+        if up.get("others"):
+            self.say(_("%s is clubs in no league: nothing goes under it.") % up["name"], "warn")
+            return
+        new = {"country": up.get("country", ""), "clubs": up.get("clubs", 12), "legs": up.get("legs", 2),
+               "above": up["name"], "exchange": up.get("exchange", 3)}
+        if up.get("split"):
+            new["split"] = dict(up["split"])
+        d = LeagueDialog(self, self.project, new=new, title=_("League below %s") % up["name"])
+        d.name.setFocus()
+        if d.finish():
+            leagues = self.project.recipe["leagues"]
+            at = i + 1                       # after the league above and the ones already under it
+            while at < len(leagues) and self._under(leagues[at], up["name"]):
+                at += 1
+            leagues.insert(at, d.league)
+            self.project.touch()
+            self.tree.setCurrentItem(self.tree.topLevelItem(at))
+
+    def _under(self, L, name, seen=()):
+        up = L.get("above")
+        if up == name:
+            return True
+        for x in self.project.recipe["leagues"]:
+            if x["name"] == up and up not in seen:
+                return self._under(x, name, seen + (up,))
+        return False
+
+    def edit(self):
+        i = self.selected()
+        if i is None:
+            return
+        L = self.project.recipe["leagues"][i]
+        old, n_old = L["name"], L.get("clubs", 0)
+        d = LeagueDialog(self, self.project, L)
+        if d.finish():
+            if d.league == L:
+                # B480 round 3: OK with nothing changed leaves the recipe as it was: no step
+                # remembered, nothing saved (the compare of the whole recipe for Undo and the
+                # save were 6.2-6.6 s of a stopped window with the GigaPack, beta4r)
+                return
+            self.project.recipe["leagues"][i] = d.league
+            self.project.rename_league(old, d.league["name"])
+            if d.league["clubs"] < n_old:
+                self.project.drop_league(d.league["name"], d.league["clubs"])
+            self.project.touch()
+            if d.league["clubs"] > n_old:
+                self.refill_newlife(d.league["name"], n_old)
+
+    def refill_newlife(self, name, start):
+        """B249 (jibibi 26.10.): a NewLife league made smaller and then bigger again got its clubs
+        back without their squads (Build gave them numbered players); the release puts them in again"""
+        L = self.project.league(name)
+        places = N.emptied(self.project.recipe, L, start) if L else []
+        if not places:
+            return
+        rel = getattr(self.app.pages.get("NewLife"), "rel", None) or getattr(self, "nl_rel", None)
+        folder = self.app.settings.get("newlife")
+        if rel is None and folder and os.path.isdir(folder) and self.project.base is not None:
+            self.app.busy(True)
+
+            def done(r):
+                self.app.busy(False)
+                self.nl_rel = r
+                self.refill_newlife(name, start)
+
+            run_job(lambda progress: N.Release(folder), done=done,
+                    failed=lambda tb: (self.app.busy(False), self.nl_missing(name, places)))
+            return
+        if rel is None or self.project.base is None:
+            self.nl_missing(name, places)
+            return
+        try:
+            info = B.game_info(self.project.base)
+        except OSError:
+            info = None
+        got = N.refill(self.project.recipe, rel, L, places, info)
+        if got:
+            self.project.touch()
+            self.say(_("%d clubs of %s have their NewLife squads again: %s.") % (len(got), name, ", ".join(got)), "ok")
+        if len(got) < len(places):
+            self.nl_missing(name, N.emptied(self.project.recipe, L, start))
+
+    def nl_missing(self, name, places):
+        if places:
+            self.say(_("Clubs %s of %s have no squad, so Build gives them numbered players. To get them back, "
+                       "remove the league and add it again on the NewLife page.")
+                     % (", ".join(str(k + 1) for k in places), name), "warn")
+
+    def remove(self):
+        rows = [] if self._pick is not None else sorted({it.data(0, Qt.UserRole) for it in self.tree.selectedItems()})
+        if not rows and self.selected() is not None:
+            rows = [self.selected()]
+        if not rows:
+            return
+        leagues = self.project.recipe["leagues"]
+        names = [leagues[i]["name"] for i in rows]
+        q = (_("Remove %s, with its clubs and their player changes?") % names[0] if len(names) == 1 else
+             _("Remove these %d leagues, with their clubs and their player changes?") % len(names)
+             + "\n\n" + "\n".join(names[:12])
+             # 86 names made the box 1594 px tall, Yes and No below the screen (test_dialogs_fit, 17.10.)
+             + ("\n" + _("... and %d more") % (len(names) - 12) if len(names) > 12 else ""))
+        if ask(self, "Remove", q):
+            for i in reversed(rows):
+                del leagues[i]
+            for L in leagues:
+                if L.get("above") in names:
+                    L.pop("above")
+            drop_zone_borders(leagues, names)
+            for name in names:
+                self.project.drop_league(name)
+            self.project.touch()
+
+    def preseason(self):
+        if not self.project.recipe["leagues"]:
+            self.say(_("Add a league first: a pre-season cup is hosted by a new league's country."), "warn")
+            return
+        d = PreseasonDialog(self, self.project)
+        if d.finish():
+            if d.cups:
+                self.project.recipe["preseason_cups"] = d.cups
+            else:
+                self.project.recipe.pop("preseason_cups", None)
+            self.project.touch()
+
+    def competition_ids(self):
+        if self.need_tables(True):
+            return
+        CompetitionIdsDialog(self, self.project).finish()
+
+    def competition_names(self):
+        if self.need_tables(True):
+            return
+        d = CompetitionNamesDialog(self, self.project)
+        if d.finish():
+            from .cup_editors import CupConflict
+            try:
+                if d.apply_to(self.project.recipe):
+                    self.project.touch()
+            except CupConflict as exc:
+                error(self, "Competition names", str(exc))
+
+    def trophies(self):
+        # Legacy callers share the same embedded editing session.
+        self.app.open_page("Trophies")
+
+    def open_qualification(self, conf=2, tool=None):
+        """Legacy menu entries now use the same unsaved CUPS editing session."""
+        self.app.open_page("Cups")
+        cups = self.app.page("Cups")
+        if cups.continental_section["editor"] is None:
+            cups.shown()
+        cups.tabs.setCurrentIndex(2)
+        editor = cups.continental_section["editor"]
+        editor.confederation.setCurrentIndex(editor.confederation.findData(conf))
+        editor.tabs.setCurrentIndex(1)
+        editor.qualification_tab(1)
+        if tool:
+            editor.qualification.open_tool(tool)
+
+    def game_europe(self):
+        self.open_qualification()
+
+    def europe_first(self):
+        self.open_qualification(2, "first")
+
+    def uefa_rank(self):
+        self.open_qualification(2, "preset")
+
+    def conmebol_associations(self):
+        self.open_qualification(4)
+
+    def samerica(self):
+        self.open_qualification(4)
+
+    def league_order(self):
+        if self.need_tables(True):
+            return
+        d = LeagueOrderDialog(self, self.project)
+        if d.finish():
+            if d.result:
+                self.project.recipe["country_order"] = d.result
+            else:
+                self.project.recipe.pop("country_order", None)
+            self.project.touch()
+
+    def game_seasons(self):
+        if self.need_tables(True):
+            return
+        d = GameSeasonsDialog(self, self.project)
+        if d.finish():
+            self.project.recipe.pop("saudi_august", None)
+            if d.result:
+                self.project.recipe["game_seasons"] = d.result
+            else:
+                self.project.recipe.pop("game_seasons", None)
+            self.project.touch()
+
+    def game_cups(self):
+        self.app.open_page("Cups")
+        self.app.page("Cups").tabs.setCurrentIndex(0)
+
+    def our_cups(self):
+        self.app.open_page("Cups")
+        self.app.page("Cups").tabs.setCurrentIndex(1)
+
+    def move(self, d):
+        i = self.selected()
+        L = self.project.recipe["leagues"]
+        if i is None or not 0 <= i + d < len(L):
+            return
+        L[i], L[i + d] = L[i + d], L[i]
+        self.project.touch()
+        self.tree.setCurrentItem(self.tree.topLevelItem(i + d))
+
+    # ---- recipe files (File menu) ----
+    def recipes_dir(self):
+        """where Open a world and Save as start: the folder used last, else the open world's own,
+        else Documents (0.3.1: with nothing kept yet they started in Mod Studio's own folder, among
+        its DLLs -- beta 0.3.1b1)"""
+        from PySide6.QtCore import QStandardPaths
+        for d in (self.app.settings.get("recipes", ""), os.path.dirname(self.project.path or "")):
+            if d and os.path.isdir(d):
+                return d
+        return QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation) or ""
+
+    def open_recipe(self):
+        if self.project.dirty and not ask(self, "Open a world...", _("Unsaved changes are lost. Open anyway?")):
+            return
+        p, _f = QFileDialog.getOpenFileName(self, _("Open a world..."), self.recipes_dir(),
+                                            _("Mod Studio world") + " (*.json)")
+        if not p:
+            return
+        try:
+            self.project.open(p)
+        except (B.BuildError, ValueError, OSError) as e:
+            error(self, "Open a world...", str(e))
+            return
+        self.app.settings["recipes"] = os.path.dirname(p)
+        self.app.settings["last_recipe"] = p
+        # 0.2.4: an opened world is usually built next -- the Build tab, not its name and file
+        # (exe test 14.10.: Open a world landed on Edit your world, and Build was two clicks away)
+        self.app.open_page("Build")
+
+    def save_recipe(self, ask_name=False):
+        self.set_world()
+        p = self.project.path
+        if ask_name or not p:
+            p, _f = QFileDialog.getSaveFileName(
+                self, _("Save your world as..."),
+                os.path.join(self.recipes_dir(), self.project.recipe["world"] + ".json"),
+                _("Mod Studio world") + " (*.json)")
+            if not p:
+                return
+        self.project.save(p)
+        self.app.settings["recipes"] = os.path.dirname(p)
+        self.app.settings["last_recipe"] = p
+        self.app.status(_("Your world is saved in %s") % p)
+
+    def new_recipe(self):
+        if self.project.dirty and not ask(self, "New world", _("Start a new world? Unsaved changes are lost.")):
+            return
+        self.project.new()
+
+
+class NewClubs(BuilderPage):
+    title = "New clubs"
+    hint = ("The clubs of one of your leagues. Double-click a club to give it a name, crest, stadium and "
+            "manager; More has the rest.")
+    help = ("The clubs of the league picked at the top. Double-click a club (or Edit club) for its name, short "
+            "name, crest, manager, stadium and formation.\n"
+            "- Players: change the club's squad.\n"
+            "- Club of the game...: put a club the game already has (Al Kuwait, say) in this place instead of a "
+            "new club. If it plays somewhere in the game, you pick who takes its old place there.\n"
+            "- NewLife club...: put clubs of the NewLife Database, with their squads, in this place and the "
+            "places after it (open the NewLife Database on the NewLife page first).\n"
+            "- New club here: undo Club of the game; the place gets a new club again. Only on a place a club "
+            "of the game took (a new club's place is one already).\n"
+            "- Insert club / Remove club: a new club before the selected one, or the selected one out. The "
+            "league gets one club more or one less.\n"
+            "- Move to another league...: the club goes to another of your new leagues, with its name, crest, "
+            "manager and players.\n"
+            "- Paste names... / Load names from file...: name every club at once, one name per line, in order.\n"
+            "- Order in Select Team...: the order the league's clubs are listed in Select Team (A-Z without it). "
+            "FL 2027 only.")
+
+    zip_notice = True       # B487c: Make it editable... does not carry these changes (ui.Page)
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.action("Edit club", self.edit, "primary")
+        # 0.2.4: one button in sight, the rest in More
+        self.more_btn = self.more([("Players", self.players, "Change this club's squad"),
+                   ("Club of the game...", self.game_club,
+                    "Put a club the game already has in this place, instead of a new club"),
+                   ("NewLife club...", self.newlife_club,
+                    "Put clubs of the NewLife Database in this place and the ones after it"), None,
+                   ("New club here", self.new_here,
+                    "Undo Club of the game: the place a club of the game took gets a new club again"),
+                   ("Insert club", lambda: self.shift(1)),
+                   ("Remove club", lambda: self.shift(-1)), ("Move to another league...", self.move_club), None,
+                   ("Paste names...", self.paste),
+                   ("Paste manager names", lambda: self.paste_field(manager=True)),
+                   ("Paste short names", self.paste_field),
+                   ("Load names from file...", self.load_file),
+                   ("Import crests...", lambda: import_crests(self)), None,
+                   ("Order in Select Team...", self.select_order,
+                    "The order of this league's clubs in Select Team (A-Z without it); FL 2027 only")])
+        top = QHBoxLayout()
+        top.addWidget(QLabel(_("League")))
+        self.combo = QComboBox()
+        self.combo.setMinimumWidth(260)
+        self.combo.currentIndexChanged.connect(lambda *_a: self.show_clubs())
+        top.addWidget(self.combo)
+        top.addStretch(1)
+        self.outer.addLayout(top)
+        self.tree = QTreeWidget()
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setIconSize(QSize(28, 28))
+        self.tree.setHeaderLabels(["#", _("Name"), _("Short name"), _("Team ID"), _("Crest"), _("Players changed")])
+        self.tree.headerItem().setToolTip(3, _("The club's id in the game, from the last Build"))
+        for c, w in enumerate((40, 320, 90, 80, 260)):
+            self.tree.setColumnWidth(c, w)
+        # the crest's file name is for modders (in the name's tooltip); the Team ID stays in sight,
+        # people map kits and edits by it (0.2.4 hid it too, testers asked where the ids went)
+        self.tree.setColumnHidden(4, True)
+        self.tree.itemDoubleClicked.connect(lambda *a: self.edit())
+        self.tree.currentItemChanged.connect(lambda *a: self.can_new_here())
+        self.outer.addWidget(self.tree, 1)
+        self.project.changed.connect(self.on_change(self.refresh))
+
+    def shown(self):
+        self.need_tables()
+        self.refresh()
+
+    def refresh(self):
+        names = [L["name"] for L in self.project.recipe["leagues"]]
+        cur = self.combo.currentText()
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        self.combo.addItems(names)
+        if cur in names:
+            self.combo.setCurrentText(cur)
+        self.combo.blockSignals(False)
+        self.show_clubs()
+        if not names:
+            self.say(_("No new leagues yet: add one on the Leagues page."), "warn")
+        elif self.project.base is not None:
+            self.say("")
+
+    def league(self):
+        return self.project.league(self.combo.currentText())
+
+    @staticmethod
+    def lists(L):
+        n = L.get("clubs", 0)
+        for k in ("club_names", "club_abbrs", "club_crests"):
+            v = list(L.get(k) or [])[:n]
+            L[k] = v + [None if k == "club_crests" else ""] * (n - len(v))
+        return L["club_names"], L["club_abbrs"], L["club_crests"]
+
+    def built_ids(self, L):
+        """the team ids a build gave this league's clubs, or []: ids are handed out at Build,
+        after the game's own clubs"""
+        from ..project import built_team_ids
+        got = built_team_ids(built_league(self.app.game, self.project.recipe.get("world"), L),
+                             list(L.get("club_names") or []), L.get("clubs"))     # B305: by name, not by place
+        if got:
+            return got
+        return self.plan_ids(L)
+
+    def plan_ids(self, L):
+        """the ids plan() would give this league's clubs (a NewLife club's world id is fixed
+        before a build, so a Kit Server's map.txt can be made for it), or []"""
+        if self.project.base is None:
+            return []
+        try:
+            m, _free = B.newlife_tids(self.project.recipe.get("leagues") or [], self.project.base,
+                                         self.project.recipe.get("newlife_ids"))
+        except Exception:
+            return []
+        ids = list(L.get("club_ids") or [])
+        nl = list((L.get("newlife") or {}).get("clubs") or [])
+        out = []
+        for k in range(int(L.get("clubs") or 0)):
+            tid = ids[k] if k < len(ids) and ids[k] else None
+            if tid is None and k < len(nl) and nl[k]:
+                tid = m.get(int(nl[k]))
+            out.append(tid)
+        return out
+
+    def show_clubs(self):
+        cur = self.tree.currentItem()
+        cur = cur.data(0, Qt.UserRole) if cur else None
+        self.tree.clear()
+        self.can_new_here()
+        L = self.league()
+        if not L:
+            return
+        names, abbrs, crests = self.lists(L)
+        pl = self.project.players()
+        ids = self.built_ids(L)
+        game = self.game_places(L)
+        # the crests wait while the page is behind another one: a world opened meanwhile (Put in the
+        # game) read 15 pictures of its first league here, 0.2-0.5 s of a window standing still
+        # (11.11.). shown() fills the page again when it is opened
+        pictures = self.isVisible() or not self.window().isVisible()
+        for k in range(L["clubs"]):
+            if k in game:
+                it = self.game_row(k, game[k], pl)
+                self.tree.addTopLevelItem(it)
+                if k == cur:
+                    self.tree.setCurrentItem(it)
+                continue
+            n = changed_players(pl.get("%s/%d" % (L["name"], k)), L.get("newlife"))
+            it = QTreeWidgetItem([str(k + 1), names[k] or "%s %02d" % (L["name"], k + 1), abbrs[k] or "",
+                                  # an id is handed out at Build; until then there is none to show
+                                  str(ids[k]) if k < len(ids) and ids[k] is not None else _("at Build"),
+                                  os.path.basename(crests[k]) if crests[k] else "", str(n) if n else ""])
+            if not names[k]:
+                it.setForeground(1, QBrush(QColor(theme.SUBTLE)))
+            it.setToolTip(1, _("Team ID: %s") % it.text(3) + ("   " + _("Crest: %s") % it.text(4) if it.text(4) else ""))
+            kits = L.get("club_kits") or []
+            pm = pixmap(crests[k], 28, kits[k] if k < len(kits) else None) if pictures else None
+            if pm:
+                it.setIcon(1, pm)
+            it.setData(0, Qt.UserRole, k)
+            self.tree.addTopLevelItem(it)
+            if k == cur:
+                self.tree.setCurrentItem(it)
+
+    @staticmethod
+    def game_places(L):
+        """{place: {"at", "id", "swap"}} of the league's clubs of the game"""
+        return {int(e.get("at", -1)): e for e in L.get("game_clubs") or []}
+
+    def game_row(self, k, e, pl):
+        tid = int(e["id"])
+        name, short = self.project.game_cl.get(tid, (str(tid), ""))
+        ed = self.project.edits("clubs").get(str(tid), {})       # Edit club: a new name, crest ...
+        n = changed_players(pl.get(str(tid)), False)
+        it = QTreeWidgetItem([str(k + 1), ed.get("name") or name, ed.get("abbr") or short, str(tid),
+                              _("(new crest)") if ed.get("crest") or "kit" in ed else _("(the game's)"),
+                              str(n) if n else ""])
+        sw = e.get("swap")
+        if isinstance(sw, dict):
+            tip = _("A club of the game. A new club, %s, takes its place in the game.") % sw.get("name", "")
+        elif sw is not None:
+            tip = _("A club of the game. %s takes its place in the game.") \
+                % self.project.game_cl.get(int(sw), (str(sw), ""))[0]
+        else:
+            tip = _("A club of the game that played in no competition.")
+        tip += "  " + _("Edit club changes its name, crest, manager's portrait and stadium.")
+        if self.project.game_cl and tid not in self.project.game_cl:
+            # B324 (Risto 05.11.: "Wisla as 1695???"): a world made with FL26 on FL27, which has
+            # 60 clubs of FL26 no more; Build stops on it
+            it.setText(1, ed.get("name") or _("%d: this game has no such club") % tid)
+            it.setForeground(1, QBrush(QColor(theme.DANGER)))
+            tip = _("This game has no club %d (FL27 dropped 60 clubs of FL26). In a league from the NewLife "
+                    "Database, NewLife Database > Update my leagues makes it a new club. Otherwise put another "
+                    "club here.") % tid
+        for c in range(6):
+            it.setToolTip(c, tip)
+        it.setForeground(4, QBrush(QColor(theme.SUBTLE)))
+        pm = pixmap(ed.get("crest"), 28, ed.get("kit") or None)
+        if pm:
+            it.setIcon(1, pm)
+        it.setData(0, Qt.UserRole, k)
+        return it
+
+    def current(self):
+        it = self.tree.currentItem()
+        return it.data(0, Qt.UserRole) if it else None
+
+    def select_place(self, k):
+        """the club at place k of the league shown (Build's Go there)"""
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            if it.data(0, Qt.UserRole) == k:
+                self.tree.setCurrentItem(it)
+                self.tree.scrollToItem(it)
+                return True
+        return False
+
+    def taken(self, skip):
+        """{team id: where the recipe already uses it} for the clubs of the game in a place or
+        taking one, but the one at place `skip` of the league shown"""
+        out = {}
+        cur = self.league()
+        names = (self.project.names()[0] or {}) if self.project.base else {}
+        for L in self.project.recipe["leagues"]:
+            for e in L.get("game_clubs") or []:
+                if L is cur and int(e.get("at", -1)) == skip:
+                    continue
+                out[int(e["id"])] = _("%s, club %d") % (L["name"], int(e.get("at", 0)) + 1)
+                if e.get("swap") is not None and not isinstance(e["swap"], dict):
+                    out[int(e["swap"])] = _("takes %s's place") % names.get(int(e["id"]), e["id"])
+        return out
+
+    def movable(self, skip):
+        """B95: {team id: (league, place, entry)} for the clubs of the game in a place of the world
+        (not the one at place `skip` of the league shown), which Club of the game moves here; a club
+        that only takes another's place (swap) is not one of them"""
+        cur = self.league()
+        return {int(e["id"]): (L, int(e.get("at", 0)), e) for L in self.project.recipe["leagues"]
+                for e in L.get("game_clubs") or [] if not (L is cur and int(e.get("at", -1)) == skip)}
+
+    def game_club(self):
+        L, k = self.league(), self.current()
+        if not L or k is None:
+            return
+        if L.get("others"):
+            QMessageBox.information(self, _("New clubs"), _("%s is clubs in no league: every club in it is a new "
+                                                           "club, not one of the game's.") % L["name"])
+            return
+        if self.project.base is None:
+            self.need_tables()
+            return
+        d = GameClubDialog(self, self.project, self.taken(k), self.game_places(L).get(k), self.movable(k))
+        if d.finish() and d.result:
+            mv = d.result.get("move")
+            if mv:                              # B95: out of its old place first
+                ML, _at, old = mv
+                ML["game_clubs"] = [x for x in ML.get("game_clubs") or [] if x is not old]
+                if not ML["game_clubs"]:
+                    ML.pop("game_clubs")
+            e = {"at": k, "id": d.result["id"]}
+            if d.result["swap"] is not None:
+                e["swap"] = d.result["swap"]
+            if d.result.get("keep"):
+                e["keep"] = True
+            gc = [x for x in L.get("game_clubs") or [] if int(x.get("at", -1)) != k]
+            L["game_clubs"] = sorted(gc + [e], key=lambda x: int(x["at"]))
+            self.project.touch()
+            if mv:
+                self.say(_("%s moved here from %s, club %d: that place is a new club now. Give it a club "
+                           "there (NewLife club..., Club of the game...), then Build again and start a new "
+                           "career.") % (self.project.game_cl.get(e["id"], (str(e["id"]),))[0], mv[0]["name"],
+                                         mv[1] + 1), "ok")
+
+    def newlife_club(self):
+        """NewLife Database clubs into this place and the ones after it (#83): a league made by
+        hand gets real clubs with their squads, one tick per place"""
+        from .newlife import ClubPickDialog
+        L, k = self.league(), self.current()
+        if not L or k is None:
+            return
+        if self.project.base is None:
+            self.need_tables()
+            return
+        rel = getattr(self.app.pages.get("NewLife"), "rel", None) or getattr(self, "nl_rel", None)
+        if rel is None:
+            folder = self.app.settings.get("newlife")
+            if not folder or not os.path.isdir(folder):
+                QMessageBox.information(self, _("New clubs"), _("Open the NewLife Database on the NewLife page first."))
+                return
+            self.app.busy(True)
+
+            def done(r):
+                self.app.busy(False)
+                self.nl_rel = r
+                self.newlife_club()
+
+            run_job(lambda progress: N.Release(folder), done=done,
+                    failed=lambda tb: (self.app.busy(False), error(self, "NewLife club", tb.strip().splitlines()[-1])))
+            return
+        used = {str(int(i)) for x in self.project.recipe["leagues"] for i in (x.get("newlife") or {}).get("clubs") or []
+                if str(i).isdigit()}
+        try:
+            game = B.game_info(self.project.base)
+        except OSError:
+            game = None
+        rel.use_tables(game)              # "in the game" by the tables in use, a database mod's too
+        rel.use_recipe(self.project.recipe)   # B56: a NewLife club that is the game's is a club of the game
+        # B252: the clubs of the game get their own name -- game stays the tables' info, which
+        # put_club reads (a set there made every pick end in 'set' object has no attribute 'get')
+        in_game = {cid for cid, c in rel.clubs.items() if c.get("in_game") == "1"}
+        d = ClubPickDialog(self, rel, used | in_game, in_game)
+        if not d.finish() or not d.picked:
+            return
+        room = int(L["clubs"]) - k
+        if len(d.picked) > room:
+            error(self, "NewLife club", _("%d clubs picked, but %s has only %d places from club %d on. Insert "
+                                          "clubs first (More > Insert club).") % (len(d.picked), L["name"], room, k + 1))
+            return
+        put = elsewhere = 0
+        try:
+            for j, cid in enumerate(d.picked):
+                elsewhere += N.put_club(self.project.recipe, rel, L, k + j, cid, game)[1]
+                put += 1
+        except N.Error as e:
+            error(self, "NewLife club", str(e))
+        if not put:
+            return
+        self.project.touch()
+        text = _("%d NewLife clubs put in %s.") % (put, L["name"])
+        if elsewhere:
+            text += " " + _("%d of their players stay out: another of your leagues has them.") % elsewhere
+        self.say(text + " " + _("Build again and start a new career."), "ok")
+
+    def can_new_here(self):
+        """New club here only on a place a club of the game holds (B58: on a new club's place it did
+        nothing, without a word)"""
+        L, k = self.league(), self.current()
+        act = next((a for a in getattr(self.more_btn, "acts", []) if a.text() == _("New club here")), None)
+        if act is not None:
+            act.setEnabled(bool(L) and k is not None and k in self.game_places(L))
+
+    def new_here(self):
+        L, k = self.league(), self.current()
+        if not L or k is None:
+            self.say(_("Select a club first."), "warn")
+            return
+        if k not in self.game_places(L):
+            self.say(_("Club %d of %s is a new club already. New club here only undoes Club of the game: it "
+                       "gives a place a club of the game took back to a new club.") % (k + 1, L["name"]), "warn")
+            return
+        L["game_clubs"] = [e for e in L["game_clubs"] if int(e.get("at", -1)) != k]
+        if not L["game_clubs"]:
+            L.pop("game_clubs")
+        self.project.touch()
+
+    def shift(self, delta):
+        L, k = self.league(), self.current()
+        if not L:
+            return
+        if k is None:
+            if delta < 0:
+                return
+            k = L["clubs"]                  # nothing selected: the new club goes last
+        if delta < 0 and not ask(self, "Remove club", _("Take club %d out of %s? Its name, crest, manager and "
+                                                           "player changes go with it.") % (k + 1, L["name"])):
+            return
+        if not self.project.shift_places(L["name"], k, delta):
+            QMessageBox.warning(self, _("New clubs"), _("A league has %d to %d clubs.") % (B.CLUBS_MIN, B.CLUBS_MAX))
+            return
+        self.say(_("%s now has %d clubs: check its European places on the Leagues page, then Build again "
+                   "and start a new career.") % (L["name"], L["clubs"]), "ok")
+
+    def select_order(self):
+        """request #6 (FL 2027): the league's clubs in Select Team in an order of yours, the
+        recipe's club_order (places); A-Z is no club_order at all"""
+        L = self.league()
+        if not L:
+            return
+        if not is_27(getattr(self.app, "game", None)):
+            QMessageBox.information(self, _("Order in Select Team"), _(
+                "An own order of the clubs in Select Team is new in FL 2027; FL26 lists them A-Z."))
+            return
+        names = self.lists(L)[0]
+        game = self.game_places(L)
+
+        def label(k):
+            if k in game:
+                return self.game_row(k, game[k], {}).text(1)
+            return names[k] or "%s %02d" % (L["name"], k + 1)
+        az = sorted(range(L["clubs"]), key=lambda k: B.club_sort_key(label(k)))
+        mine = [k for k in L.get("club_order") or [] if 0 <= k < L["clubs"]]
+        d = Dialog(self, "Order in Select Team")
+        d.v.insertWidget(0, hint(_("Drag the clubs (or Up / Down) into the order Select Team lists them in. "
+                                   "A-Z puts them back in the game's order. Build again and start a new career "
+                                   "to see it. FL 2027 only.")))
+        lw = QListWidget()
+        lw.setDragDropMode(QAbstractItemView.InternalMove)
+        lw.setMinimumSize(360, 420)
+        for k in mine + [k for k in az if k not in mine]:
+            it = QListWidgetItem(label(k))
+            it.setData(Qt.UserRole, k)
+            lw.addItem(it)
+
+        def move(dk):
+            i = lw.currentRow()
+            j = i + dk
+            if i < 0 or not 0 <= j < lw.count():
+                return
+            lw.insertItem(j, lw.takeItem(i))
+            lw.setCurrentRow(j)
+
+        def to_az():
+            items = [lw.takeItem(0) for _i in range(lw.count())]
+            items.sort(key=lambda it: az.index(it.data(Qt.UserRole)))
+            for it in items:
+                lw.addItem(it)
+        up, down, reset = QPushButton(_("Up")), QPushButton(_("Down")), QPushButton(_("A-Z"))
+        up.clicked.connect(lambda: move(-1))
+        down.clicked.connect(lambda: move(1))
+        reset.clicked.connect(to_az)
+        d.v.insertWidget(1, lw, 1)
+        d.v.insertWidget(2, row(up, down, reset))
+        d.scroll.hide()
+        if not d.finish():
+            return
+        order = [lw.item(i).data(Qt.UserRole) for i in range(lw.count())]
+        if order == az:
+            L.pop("club_order", None)
+        else:
+            L["club_order"] = order
+        self.project.touch()
+        self.say(_("Build again and start a new career: Select Team lists %s's clubs in the new order.") % L["name"],
+                 "ok")
+
+    def move_club(self):
+        L, k = self.league(), self.current()
+        if not L or k is None:
+            return
+        others = [x["name"] for x in self.project.recipe["leagues"] if x is not L]
+        if not others:
+            QMessageBox.information(self, _("New clubs"), _("Your world has no other new league."))
+            return
+        d = Dialog(self, "Move to another league")
+        to = QComboBox()
+        to.addItems(others)
+        d.form.addRow(_("League"), to)
+        d.form.addRow("", hint(_("%s goes to the end of that league, with its name, crest, manager, formation, kits "
+                                 "and player changes. %s keeps one club less.") % (self.lists(L)[0][k] or
+                                                                                    "%s %02d" % (L["name"], k + 1), L["name"])))
+        if not d.finish():
+            return
+        dst = to.currentText()
+        bad = self.project.move_club(L["name"], k, dst)
+        if bad:
+            QMessageBox.warning(self, _("New clubs"), _(bad))
+            return
+        self.say(_("The club is now the last of %s: check both leagues' European places on the Leagues page, "
+                   "then Build again and start a new career.") % dst, "ok")
+
+    def edit(self):
+        L, k = self.league(), self.current()
+        if not L or k is None:
+            return
+        if k in self.game_places(L):
+            tid = self.game_places(L)[k]["id"]
+            if tid in self.project.game_cl and edit_game_club(self, tid):
+                self.refresh()
+            return
+        names, abbrs, crests = self.lists(L)
+        coaches = list(L.get("club_coaches") or [])[:L["clubs"]]
+        coaches += [""] * (L["clubs"] - len(coaches))
+        forms = list(L.get("club_formations") or [])[:L["clubs"]]
+        forms += [""] * (L["clubs"] - len(forms))
+        key = "%s/%d" % (L["name"], k)
+        d = ClubDialog(self, names[k], abbrs[k], crests[k], coach=coaches[k], formation=forms[k],
+                       formations=self.project.formations(), league_formation=L.get("formation", ""),
+                       portrait=coach_portrait(self.project, key), stadium=club_stadium(self.project, key),
+                       stadium_lib=stadium_lib(self.app), kits=self.kit_words(L, k),
+                       game_stadium=club_game_stadium(self.project, key))
+        if d.finish() and d.result:
+            names[k], abbrs[k], crests[k] = d.result
+            self.set_kit_words(L, k, d.kits_value)
+            set_coach_portrait(self.project, key, d.portrait_path)
+            set_club_stadium(self.project, key, d.stadium_value)
+            set_club_game_stadium(self.project, key, d.game_stadium_value)
+            coaches[k] = d.coach_name or ""
+            if any(coaches):
+                L["club_coaches"] = coaches
+            else:
+                L.pop("club_coaches", None)
+            forms[k] = d.formation_value or ""
+            if any(forms):
+                L["club_formations"] = forms
+            else:
+                L.pop("club_formations", None)
+            self.project.touch()
+            self.show_clubs()                # the row shows the new name and crest at once (GitHub #140)
+
+    @staticmethod
+    def kit_words(L, k):
+        return tuple((list(L.get(key) or []) + [""] * (k + 1))[k] or "" for key in ("club_kits", "club_away_kits"))
+
+    @staticmethod
+    def set_kit_words(L, k, words):
+        n = int(L.get("clubs") or 0)
+        for key, w in zip(("club_kits", "club_away_kits"), words or ("", "")):
+            lst = (list(L.get(key) or []) + [""] * n)[:n]
+            lst[k] = w or ""
+            if any(lst):
+                L[key] = lst
+            else:
+                L.pop(key, None)
+
+    def players(self):
+        L, k = self.league(), self.current()
+        if L and k is not None:
+            g = self.game_places(L).get(k)
+            self.app.page("Players").show_club(str(int(g["id"])) if g else "%s/%d" % (L["name"], k))
+            self.app.open_page("Players")
+
+    def set_names(self, rows):
+        L = self.league()
+        if not L:
+            return
+        names = self.lists(L)[0]
+        given = [r for r in rows if r]
+        if len(given) > L["clubs"]:
+            QMessageBox.warning(self, _("New clubs"), _("%d names for %d clubs: the rest are left out.")
+                                % (len(given), L["clubs"]))
+        for k in range(L["clubs"]):
+            names[k] = rows[k] if k < len(rows) else ""
+        self.project.touch()
+
+    def paste(self):
+        L = self.league()
+        if L:
+            d = PasteDialog(self, list(self.lists(L)[0]))
+            if d.finish() and d.result is not None:
+                self.set_names(d.result)
+
+    def load_file(self):
+        p, _f = QFileDialog.getOpenFileName(self, _("Load names from file..."), "",
+                                            _("Club list") + " (*.txt *.csv);;" + _("All files") + " (*.*)")
+        if p:
+            with open(p, encoding="utf-8-sig", errors="replace") as fh:
+                self.set_names([r[0].strip() for r in csv.reader(fh) if r and r[0].strip()])
+
+    def paste_field(self, manager=False):
+        L = self.league()
+        if not L:
+            return
+        game = self.game_places(L)
+        original = B.mkcoaches.club_names(self.project.base) if manager and game else {}
+        key = "club_coaches" if manager else "club_abbrs"
+        values = list(L.get(key) or [])
+        order = [self.tree.topLevelItem(i).data(0, Qt.UserRole)
+                 for i in range(self.tree.topLevelItemCount())]
+        lines = []
+        for k in order:
+            if k in game:
+                tid = int(game[k]["id"])
+                field = "coach" if manager else "abbr"
+                default = original.get(tid, "") if manager else self.project.game_cl.get(tid, ("", ""))[1]
+                lines.append((self.project.recipe.get("edits", {}).get("clubs") or {}).get(str(tid), {}).get(field)
+                             or default)
+            else:
+                lines.append(values[k] if k < len(values) else "")
+        d = PasteClubFieldDialog(self, lines, manager, sum(k in game for k in order))
+        if not d.finish() or d.result is None:
+            return
+        if d.include_original is not None and not d.include_original.isChecked():
+            order = [k for k in order if k not in game]
+        if not order:
+            return
+        values = (values + [""] * L["clubs"])[:L["clubs"]]
+        for k, value in zip(order, d.result):
+            if k in game:
+                tid = int(game[k]["id"])
+                edits = self.project.edits("clubs")
+                e = dict(edits.get(str(tid), {}))
+                field = "coach" if manager else "abbr"
+                default = original.get(tid, "") if manager else self.project.game_cl.get(tid, ("", ""))[1]
+                if value and value != default:
+                    e[field] = value
+                else:
+                    e.pop(field, None)
+                if e:
+                    edits[str(tid)] = e
+                else:
+                    edits.pop(str(tid), None)
+            else:
+                values[k] = value
+        if manager and not any(values):
+            L.pop(key, None)
+        else:
+            L[key] = values
+        self.project.touch()
+
+
+class SwapDialog(Dialog):
+    """a club of another league of the game, to trade places with club tid"""
+    help = ("Two clubs of the game trade places: each takes the other's league, cups and European places. "
+            "Use it when a club went up or down in real life and the game still has it in its old league: "
+            "swap it with a club of the league it belongs in now.\n\n"
+            "Both leagues keep their number of clubs. For your new leagues use Club of the game on the New "
+            "clubs page instead.")
+
+    def __init__(self, parent, project, tid, skip):
+        super().__init__(parent, "Swap leagues")
+        info = B.game_info(project.base)
+        mine = info["league_of"].get(tid)
+        n = project.game_cl.get(tid, (str(tid),))[0]
+        self.v.insertWidget(0, hint(_("%s (%s) takes the other club's places -- its league, cups and European "
+                                      "competitions -- and the other club takes its places. Both leagues keep "
+                                      "their number of clubs.") % (n, mine)))
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(_("Find a league or club..."))
+        self.search.textChanged.connect(self.fill)
+        self.v.insertWidget(1, self.search)
+        self.list = QListWidget()
+        self.v.insertWidget(2, self.list, 1)
+        self.scroll.hide()
+        self.all = sorted(((project.game_cl[t][0], lg, t) for t, lg in info["league_of"].items()
+                           if lg != mine and t not in skip and t in project.game_cl),
+                          key=lambda x: (x[0].lower(), x[1]))
+        self.picked = None
+        self.fill()
+        self.setMinimumSize(520, 480)
+
+    def fill(self):
+        q = self.search.text().strip().lower()
+        self.list.clear()
+        for name, league, t in self.all:
+            if q and q not in name.lower() and q not in league.lower():
+                continue
+            it = QListWidgetItem("%s  (%s)" % (name, league))
+            it.setData(Qt.UserRole, t)
+            self.list.addItem(it)
+
+    def ok(self):
+        it = self.list.currentItem()
+        if it is None:
+            error(self, "Swap leagues", _("Pick a club."))
+            return
+        self.picked = it.data(Qt.UserRole)
+        self.accept()
+
+
+def squad_size(project, tid):
+    """B69: the players club `tid` of the game has after the recipe's player changes -- its squad
+    in the tables, less the ones removed or signed by another club, plus the ones added and the
+    ones it signs (as the Players page shows it); None when the tables' squads are not read"""
+    sq = project.squads()
+    if sq is None:
+        return None
+    pl = project.players()
+    c = pl.get(str(tid)) or {}
+    nat = set(project.game_nat)
+    out = {str(x) for x in c.get("remove") or []}
+    have = [str(pid) for _o, pid, _s, _x in sq.by_club.get(int(tid), []) if pid in sq.index]
+    if int(tid) not in nat:               # a call-up does not take a player from his club
+        signed = _SIGNED[0][1] if _SIGNED[0] is not None and _SIGNED[0][0] is pl else signed_by(pl, nat)
+        me = str(tid)
+        out |= {p for p in have if any(club != me for club in signed.get(p, ()))}
+    return sum(1 for p in have if p not in out) + len(c.get("add") or []) + len(c.get("join") or [])
+
+
+_SIGNED = [None]
+_SIGNED_KEPT = {}   # "v": (the recipe's state, signed_by of it)
+
+
+def signed_by(pl, nat):
+    """{player: the clubs that sign him} over the recipe's player changes, the national teams left
+    out (a call-up does not take a player from his club)"""
+    signed = {}
+    for club, o in pl.items():
+        if not (club.isdigit() and int(club) in nat):
+            for r in o.get("join") or []:
+                signed.setdefault(str(r), set()).add(club)
+    return signed
+
+
+class signed_once:
+    """with signed_once(project): squad_size() of many clubs in a row reads who signs whom once.
+    Each call went over the player changes of every club of the recipe: 138 clubs of one league
+    with the 4,500 of a big world were 0.5 s of the Leagues page's first opening (11.11.)"""
+
+    def __init__(self, project):
+        self.project = project
+
+    def __enter__(self):
+        self.was = _SIGNED[0]
+        try:
+            pl = self.project.players()
+            # worked out once per state of the recipe (B480, 17.11.2026: each league shown went over
+            # the 220,000 players of the GigaPack again, 0.3-0.6 s of a stopped window a click)
+            key = (id(pl), getattr(self.project, "_gen", 0), len(pl), id(self.project.recipe),
+                   id(self.project.game_nat), len(self.project.game_nat))
+            have = _SIGNED_KEPT.get("v")
+            if have is None or have[0] != key:
+                have = _SIGNED_KEPT["v"] = (key, signed_by(pl, set(self.project.game_nat)))
+            _SIGNED[0] = (pl, have[1])
+        except Exception:
+            _SIGNED[0] = None
+        return self
+
+    def __exit__(self, *exc):
+        _SIGNED[0] = self.was
+        return False
+
+
+def swap_of(project, tid):
+    """the club tid trades leagues with, or None"""
+    for a, b in (project.recipe.get("edits") or {}).get("swaps") or []:
+        if int(a) == tid:
+            return int(b)
+        if int(b) == tid:
+            return int(a)
+    return None
+
+
+def edit_game_club(page, tid):
+    """the club dialog for club tid of the game: its new name, short name, crest, manager's
+    portrait and stadium go into the recipe's edits.clubs (Game's leagues and clubs, and a club
+    of the game on New clubs). True when something was kept."""
+    project = page.project
+    n, a = project.game_cl[tid]
+    original_coach = B.mkcoaches.club_names(project.base).get(tid, "")
+    e = old = project.edits("clubs").get(str(tid), {})
+    d = ClubDialog(page, e.get("name") or n, e.get("abbr") or a, e.get("crest"), was=(n, a),
+                   coach=e.get("coach") or original_coach,
+                   portrait=coach_portrait(project, str(tid)), stadium=club_stadium(project, str(tid)),
+                   stadium_lib=stadium_lib(page.app), tid=tid)
+    if not (d.finish() and d.result):
+        return False
+    set_coach_portrait(project, str(tid), d.portrait_path)
+    set_club_stadium(project, str(tid), d.stadium_value)
+    name, short, crest = d.result
+    e = {}
+    if name and name != n:
+        e["name"] = name
+    if short and short != a:
+        e["abbr"] = short
+    if crest:
+        e["crest"] = crest
+    if d.coach_name and d.coach_name != original_coach:
+        e["coach"] = d.coach_name
+    if "kit" in old:                     # a place NewLife gave another club (B57): its shield stays
+        e["kit"] = old["kit"]
+    if e:
+        project.edits("clubs")[str(tid)] = e
+    else:
+        project.edits("clubs").pop(str(tid), None)
+    # GitHub #140: only marked unsaved, the crest of a club of the game ("Other clubs (no
+    # league)") never reached the world's file: 0.2.4 keeps the world on touch() alone
+    project.touch()
+    return True
+
+
+PICTURE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
+
+
+class CrestImportDialog(Dialog):
+    """crests for many clubs at once (0.1.8): every picture of a folder matched to a club by its
+    file name -- a club's name ("Alianza Lima.png", "alianza_lima_r_l.png") or its team id
+    ("2287.png", the crest packs' "e_2287_r.png"). A match goes where Edit club puts a crest: a
+    club of the game's in edits.clubs, a new club's in its league's club_crests. Matching by
+    name is tools/crestmatch.py, an idea from Xxspedd's escudos.py."""
+    help = ("Gives many clubs a crest at once. Pick a folder of pictures: each picture is matched to a club by "
+            "its file name, either the club's name (\"Alianza Lima.png\") or its team ID (\"2287.png\", "
+            "\"e_2287_r.png\").\n\n"
+            "Untick a wrong match before OK. A club that already has a crest keeps it unless \"Replace crests "
+            "already set\" is ticked. The pictures stay where they are: Build reads them from that folder, "
+            "so do not move or delete it.")
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "Import crests")
+        import crestmatch
+        self.cm = crestmatch
+        self.project = project
+        self.clubs = []                 # (name, key): key ("game", tid) or ("new", league, place)
+        # a national team takes a picture by its team ID only: by name "poland_1-liga.png" went to
+        # Poland (Vicentico, 18.10.)
+        try:
+            self.national = B.national_teams(project.base) if project.base else set()
+        except (OSError, ValueError):
+            self.national = set()
+        # B139: every club's country, and the countries and leagues a folder may be named after,
+        # so a picture goes to a club of its folder's country first: "United Sport FC" (UAE) took
+        # nine African "X United" crests
+        key = crestmatch.key
+        self.country = {}                 # club key -> country
+        self.lands = {key(n): n for n in project.countries}
+        self.lands.update({key(a): n for a, n in B.COUNTRY_ALIASES.items() if n in project.countries})
+        self.leagues = {}                 # key(league name) -> country, None when two countries share it
+
+        def league(name, country):
+            k = key(name)
+            self.leagues[k] = country if self.leagues.get(k, country) == country else None
+        try:
+            if project.base:
+                names = dict((fid, n) for n, fid in B.country_ids(project.base))
+                self.country = {("game", t): names.get(c) for t, c in B.club_countries(project.base).items()}
+                lc = B.game_league_countries(project.base, project.game_lgs)
+                for rid, _cid, n, _t in project.game_lgs:
+                    league(n, lc.get(rid))
+        except (OSError, ValueError, SystemExit):
+            pass
+        for tid, (n, _s) in sorted(project.game_cl.items()):
+            self.clubs.append((n, ("game", tid)))
+        for L in project.recipe["leagues"]:
+            league(L["name"], L.get("country"))
+            gp = {int(e.get("at", -1)) for e in L.get("game_clubs") or []}
+            names = {"name": L["name"], "club_names": list(L.get("club_names") or [])}
+            for k in range(int(L.get("clubs", 0))):
+                if k not in gp:
+                    self.clubs.append((B.club_name(names, k), ("new", L["name"], k)))
+                    self.country[("new", L["name"], k)] = L.get("country")
+        self.form.addRow(hint(_("Each picture of the folder is matched to a club by its file name: the club's "
+                                "name or its team ID. Untick a wrong match.")))
+        self.folder = QLineEdit()
+        self.folder.setReadOnly(True)
+        pick = QPushButton(_("Pick folder..."))
+        pick.clicked.connect(self.pick)
+        self.form.addRow(_("Folder"), row(self.folder, pick, stretch=False))
+        self.only = QComboBox()
+        self.only.addItem(_("All clubs"), None)
+        self.only.addItem(_("The new leagues' clubs"), "new")
+        self.only.addItem(_("The game's clubs"), "game")
+        # B144: the clubs of one league only, so "Leones FC.png" of a Colombian folder does not go to
+        # the Leones FC of Ecuador; picked by itself when the folder has the league's name
+        for L in project.recipe["leagues"]:
+            self.only.addItem(L["name"], ("league", L["name"]))
+        self.only.currentIndexChanged.connect(lambda *_a: self.fill())
+        self.form.addRow(_("Match to"), self.only)
+        self.replace = QCheckBox(_("Replace crests already set"))
+        self.form.addRow("", self.replace)
+        self.tree = QTreeWidget()
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setIconSize(QSize(24, 24))
+        self.tree.setHeaderLabels([_("Picture"), _("Club"), _("Team ID"), _("Match")])
+        for c, w in enumerate((260, 260, 80)):
+            self.tree.setColumnWidth(c, w)
+        self.tree.setMinimumSize(720, 340)
+        self.form.addRow(self.tree)
+        self.said = hint("")
+        self.form.addRow(self.said)
+        self.files = []
+        self.result = None
+
+    def pick(self):
+        d = QFileDialog.getExistingDirectory(self, _("Pick folder..."), self.folder.text())
+        if not d:
+            return
+        self.folder.setText(os.path.normpath(d))
+        self.files = sorted(f for f in os.listdir(d) if f.lower().endswith(PICTURE_EXT))
+        i = self.folder_league(d)
+        if i is not None and i != self.only.currentIndex():
+            self.only.setCurrentIndex(i)          # fills
+        else:
+            self.fill()
+
+    def folder_league(self, path):
+        """the Match to row of the league a folder is named after (its own name or one of the two
+        above it, as for the folder's country), None when none is"""
+        key = self.cm.key
+        parts = [p for p in re.split(r"[\\/]+", path or "") if p][-self.cm.FOLDER_DEPTH:]
+        parts = [key(p[:-4] if p.lower().endswith(".zip") else p) for p in reversed(parts)]
+        rows = {}
+        for i in range(self.only.count()):
+            d = self.only.itemData(i)
+            if isinstance(d, tuple) and d[0] == "league":
+                rows.setdefault(key(d[1]), i)
+        for p in parts:
+            if p in rows:
+                return rows[p]
+        return None
+
+    def has_crest(self, key):
+        if key[0] == "game":
+            return bool(self.project.edits("clubs").get(str(key[1]), {}).get("crest"))
+        L = self.project.league(key[1])
+        crests = list((L or {}).get("club_crests") or [])
+        return key[2] < len(crests) and bool(crests[key[2]])
+
+    def matches(self):
+        """{file: ((club name, key), score)} for the clubs the Match to box allows"""
+        want = self.only.currentData()
+        if isinstance(want, tuple):
+            L = self.project.league(want[1]) or {}
+            gc = L.get("game_clubs") or []
+            ids = {int(e["id"]) for e in (gc.values() if isinstance(gc, dict) else gc) if "id" in e}
+            clubs = [c for c in self.clubs if (c[1][0] == "new" and c[1][1] == want[1])
+                     or (c[1][0] == "game" and c[1][1] in ids)]
+        else:
+            clubs = [c for c in self.clubs if want is None or c[1][0] == want]
+        by_id = {c[1][1]: c for c in clubs if c[1][0] == "game"}
+        found, rest = {}, []
+        for f in self.files:
+            t = self.cm.file_id(f)
+            if t in by_id:
+                found[f] = (by_id[t], 1.0)
+            else:
+                rest.append(f)
+        taken = {found[f][0][1] for f in found}
+        left = [c for c in clubs if c[1] not in taken and not (c[1][0] == "game" and c[1][1] in self.national)]
+        # B139: a club of the folder's (or the file name's) country first, none of another ticked
+        where = self.cm.folder_country(self.folder.text(), self.lands, self.leagues)
+        for f, j, sc in self.cm.match(rest, [(n, i, self.country.get(k), k[0] == "game")
+                                             for i, (n, k) in enumerate(left)],
+                                      where, self.lands):
+            if j is not None:
+                found[f] = (left[j], sc)
+        return found
+
+    def fill(self):
+        found = self.matches()
+        self.tree.clear()
+        for f in self.files:
+            it = QTreeWidgetItem([f, "", "", ""])
+            pm = pixmap(os.path.join(self.folder.text(), f), 24)
+            if pm:
+                it.setIcon(0, pm)
+            if f in found:
+                (n, key), sc = found[f]
+                it.setText(1, n if key[0] == "game" else "%s (%s)" % (n, key[1]))
+                it.setText(2, str(key[1]) if key[0] == "game" else "")
+                it.setText(3, "%d %%" % round(sc * 100))
+                it.setData(0, Qt.UserRole, list(key))
+                it.setCheckState(0, Qt.Checked if sc >= self.cm.TICK else Qt.Unchecked)
+            else:
+                it.setText(1, _("no club found"))
+                it.setForeground(1, QBrush(QColor(theme.SUBTLE)))
+            self.tree.addTopLevelItem(it)
+        self.said.setText(_("%d pictures, %d matched to a club.") % (len(self.files), len(found)))
+
+    def ok(self):
+        n = kept = 0
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            key = it.data(0, Qt.UserRole)
+            if not key or it.checkState(0) != Qt.Checked:
+                continue
+            if self.has_crest(key) and not self.replace.isChecked():
+                kept += 1
+                continue
+            path = os.path.join(self.folder.text(), it.text(0))
+            if key[0] == "game":
+                self.project.edits("clubs").setdefault(str(key[1]), {})["crest"] = path
+            else:
+                L = self.project.league(key[1])
+                crests = list(L.get("club_crests") or [])
+                crests += [None] * (int(L.get("clubs", 0)) - len(crests))
+                crests[key[2]] = path
+                L["club_crests"] = crests
+            n += 1
+        if n:
+            self.project.touch()
+        self.result = (n, kept)
+        self.accept()
+
+
+def import_crests(page):
+    """the Import crests dialog from a page; says what it did"""
+    if page.project.base is None:
+        page.need_tables()
+        return
+    d = CrestImportDialog(page, page.project)
+    if d.finish() and d.result:
+        n, kept = d.result
+        page.say(_("%d crests imported.") % n
+                 + ("  " + _("%d clubs kept the crest they had.") % kept if kept else ""), "ok")
+
+
+class GameLeagues(BuilderPage):
+    title = "Game's leagues and clubs"
+    hint = ("The leagues and clubs the game already has: new names, logos and crests. Changes are written "
+            "into your world, so they show while the world is in the game. A saved Edit file (EDIT00000000) "
+            "in the game's save folder overrides club names: move it away to see them.")
+    help = ("Pick a league of the game on the left. Then:\n"
+            "- give the league a new name or logo and press Keep league changes;\n"
+            "- Edit club: a new name, short name or crest for the selected club;\n"
+            "- Players: change its squad;\n"
+            "- Swap leagues with a club...: two clubs of the game trade leagues (a promoted club for a "
+            "relegated one);\n"
+            "- Undo club changes: back to the game's own.\n\n"
+            "Nothing is changed in the game's files: it all goes into your world after Build.")
+
+    def __init__(self, app):
+        super().__init__(app)
+        split = QSplitter(Qt.Horizontal)
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 8, 0)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(_("Find a league or club..."))
+        self.search.textChanged.connect(self.fill)
+        lv.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.currentRowChanged.connect(lambda *_a: self.show_league())
+        lv.addWidget(self.list, 1)
+        split.addWidget(left)
+
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(8, 0, 0, 0)
+        rv.addWidget(section("League"))
+        f = QFormLayout()
+        self.lname = QLineEdit()
+        f.addRow(_("Name"), self.lname)
+        self.lwas = hint("")
+        f.addRow("", self.lwas)
+        self.logo_box = QHBoxLayout()
+        self.logo = None
+        f.addRow(_("Logo"), self.logo_box)
+        rv.addLayout(f)
+        self.b_keep = QPushButton(_("Keep league changes"))
+        self.b_keep.setObjectName("primary")
+        self.b_keep.clicked.connect(self.keep_league)
+        self.b_undo = QPushButton(_("Undo league changes"))
+        self.b_undo.clicked.connect(self.undo_league)
+        rv.addWidget(row(self.b_keep, self.b_undo))
+        rv.addSpacing(6)
+        rv.addWidget(section("Clubs"))
+        self.tree = QTreeWidget()
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setIconSize(QSize(24, 24))
+        self.tree.setHeaderLabels([_("Club id"), _("Name"), _("Short name"), _("Crest"), _("Changed")])
+        for c, w in enumerate((70, 260, 80, 180, 80)):
+            self.tree.setColumnWidth(c, w)
+        # the crest's file name in the name's tooltip; the club id stays in sight (as on New clubs)
+        self.tree.setColumnHidden(3, True)
+        self.tree.itemDoubleClicked.connect(lambda *a: self.edit_club())
+        rv.addWidget(self.tree, 1)
+        b1 = QPushButton(_("Edit club"))
+        b1.clicked.connect(self.edit_club)
+        b2 = QPushButton(_("Players"))
+        b2.clicked.connect(self.players)
+        b3 = QPushButton(_("Undo club changes"))
+        b3.clicked.connect(self.undo_club)
+        b4 = QPushButton(_("Swap leagues with a club..."))
+        b4.setToolTip(_("Two clubs of the game's leagues trade places: a promoted club for a relegated one, say"))
+        b4.clicked.connect(self.swap_club)
+        b5 = QPushButton(_("Import crests..."))
+        b5.setToolTip(_("Crests for many clubs at once, from a folder of pictures named after the clubs"))
+        b5.clicked.connect(lambda: import_crests(self))
+        # 0.2.4: Edit club and Players in sight, the rest in More
+        more = QToolButton()
+        more.setText(_("More") + "  ▾")
+        more.setPopupMode(QToolButton.InstantPopup)
+        m = QMenu(more)
+        m.setToolTipsVisible(True)
+        for b in (b4, b3, b5):
+            act = m.addAction(b.text())
+            act.setToolTip(b.toolTip())
+            act.triggered.connect(lambda _c=False, b=b: b.click())
+        more.setMenu(m)
+        rv.addWidget(row(b1, b2, more))
+        split.addWidget(right)
+        split.setSizes([300, 900])
+        self.outer.addWidget(split, 1)
+        self.shown_rows = []
+        self.project.changed.connect(self.on_change(self.fill))
+
+    def shown(self):
+        self.need_tables()
+        self.fill()
+
+    def refresh(self):
+        self.fill()
+
+    def fill(self):
+        q = self.search.text().strip().lower()
+        cur = self.list.currentRow()
+        self.list.blockSignals(True)
+        self.list.clear()
+        P = self.project
+        self.shown_rows = [(ALL_CLUBS, None, _("(all clubs)"), sorted(P.game_cl))] + list(P.game_lgs) \
+            + [(g, None, name, teams) for g, name, teams in P.game_groups()]
+        if q:                        # (all clubs) and the groups stay: the search picks their clubs
+            self.shown_rows = [x for x in self.shown_rows if x[0] < 0 or q in x[2].lower()]
+        changed = P.edits("leagues")
+        for rid, cid, name, teams in self.shown_rows:
+            e = changed.get(str(rid), {})
+            label = name if rid == ALL_CLUBS else "%s  (%d)" % (e.get("name", name), len(teams))
+            if 0 > rid != ALL_CLUBS:
+                label = "%s  (%d)" % (name, sum(1 for t in teams if not q or q in P.game_cl.get(t, ("",))[0].lower()))
+            it = QListWidgetItem(label + ("  *" if e else ""))
+            self.list.addItem(it)
+        # the row picked with the signals still blocked: shown once, below (B480, 17.11.2026: shown
+        # twice, 0.04 s each with a big world -- who signs whom read over 220,000 players)
+        self.list.setCurrentRow(cur if 0 <= cur < self.list.count() else 0)
+        self.list.blockSignals(False)
+        self.show_league()
+
+    def current_league(self):
+        i = self.list.currentRow()
+        return self.shown_rows[i] if 0 <= i < len(self.shown_rows) else None
+
+    def show_league(self):
+        g = self.current_league()
+        self.tree.clear()
+        if self.logo:
+            self.logo.setParent(None)
+            self.logo = None
+        if not g:
+            return
+        rid, cid, name, teams = g
+        league = rid >= 0                    # (all clubs) and the "Others" groups are no league
+        e = self.project.edits("leagues").get(str(rid), {})
+        self.lname.setText(e.get("name", name) if league else "")
+        self.lname.setEnabled(league)
+        self.b_keep.setEnabled(league)
+        self.b_undo.setEnabled(league)
+        self.lwas.setText((_("In the game: %s") % name) if league else "")
+        if league:
+            kept = None
+            if e.get("logo") and not os.path.exists(e["logo"]):     # a world from a zip, as LeagueDialog
+                g = getattr(self.app, "game", None)
+                kept = world_logo(world_dir(g, self.project.recipe.get("world")), cid) if g else None
+            self.logo = PictureField(e.get("logo"), 64, "(the game's own)", kept=kept, project=self.project)
+            self.logo_box.addWidget(self.logo)
+        q = self.search.text().strip().lower()
+        cl = self.project.game_cl
+        with signed_once(self.project):
+            for tid in teams:
+                if tid not in cl:
+                    continue
+                if not league and q and q not in cl[tid][0].lower():
+                    continue
+                it = QTreeWidgetItem()
+                it.setData(0, Qt.UserRole, tid)
+                self.club_row(it, tid)
+                self.tree.addTopLevelItem(it)
+
+    def club_row(self, it, tid):
+        n, a = self.project.game_cl[tid]
+        e = self.project.edits("clubs").get(str(tid), {})
+        np = self.project.players().get(str(tid)) or {}
+        # B69: the squad as it will be, not the number of changes (a signed player was counted
+        # twice, in join and in edits: Kortrijk "51 players" with 30 in the world)
+        k = any(np.get(x) for x in ("edits", "add", "remove", "join"))
+        size = squad_size(self.project, tid) if k else None
+        marks = ([_("name/crest")] if e else []) + ([_("%d players") % size if size is not None
+                                                     else _("squad changed")] if k else [])
+        sw = swap_of(self.project, tid)
+        if sw is not None:
+            marks.append(_("swaps with %s") % self.project.game_cl.get(sw, (str(sw),))[0])
+        vals = [str(tid), e.get("name") or n, e.get("abbr") or a,
+                os.path.basename(e["crest"]) if e.get("crest") else "", ", ".join(marks)]
+        for c, v in enumerate(vals):
+            it.setText(c, v)
+        it.setToolTip(1, _("Team ID: %s") % tid + ("   " + _("Crest: %s") % vals[3] if vals[3] else ""))
+        pm = pixmap(e.get("crest"), 24, e.get("kit") or None)
+        it.setIcon(1, pm if pm else QPixmap())
+
+    def keep_league(self):
+        g = self.current_league()
+        if not g or g[0] < 0:
+            return
+        rid, cid, name, teams = g
+        e = {}
+        if self.lname.text().strip() and self.lname.text().strip() != name:
+            e["name"] = self.lname.text().strip()
+        if self.logo and self.logo.path:
+            e["logo"] = self.logo.path
+        if e:
+            self.project.edits("leagues")[str(rid)] = e
+        else:
+            self.project.edits("leagues").pop(str(rid), None)
+        self.project.touch()
+
+    def undo_league(self):
+        g = self.current_league()
+        if g and g[0] >= 0:
+            self.project.edits("leagues").pop(str(g[0]), None)
+            self.project.touch()
+
+    def selected_tid(self):
+        it = self.tree.currentItem()
+        if not it:
+            info(self, "Clubs", _("Pick a club in the list first: click its row, then the button."))
+        return (it.data(0, Qt.UserRole), it) if it else (None, None)
+
+    def edit_club(self):
+        tid, it = self.selected_tid()
+        if tid is None:
+            return
+        if edit_game_club(self, tid):        # the world changed: the page is filled again
+            self.select_club(tid)
+
+    def undo_club(self):
+        tids = [it.data(0, Qt.UserRole) for it in self.tree.selectedItems()]
+        for tid in tids:
+            self.project.edits("clubs").pop(str(tid), None)
+            self.drop_swap(tid)
+        if tids:
+            self.project.touch()                 # kept in the world's file (#140), the rows again
+            self.select_club(tids[0])
+
+    def select_club(self, tid):
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            if it.data(0, Qt.UserRole) == tid:
+                self.tree.setCurrentItem(it)
+                return
+
+    def drop_swap(self, tid):
+        e = self.project.recipe.setdefault("edits", {})
+        left = [p for p in e.get("swaps") or [] if tid not in (int(p[0]), int(p[1]))]
+        if left:
+            e["swaps"] = left
+        else:
+            e.pop("swaps", None)
+
+    def swap_club(self):
+        tid, it = self.selected_tid()
+        if tid is None:
+            return
+        info = B.game_info(self.project.base)
+        if tid not in info["league_of"]:
+            error(self, "Swap leagues", _("This club plays in no league of the game."))
+            return
+        e = self.project.recipe.setdefault("edits", {})
+        busy = {int(x) for p in e.get("swaps") or [] for x in p if tid not in (int(p[0]), int(p[1]))}
+        for L in self.project.recipe["leagues"]:
+            for g in L.get("game_clubs") or []:
+                busy.add(int(g["id"]))
+                if g.get("swap") not in (None, "") and not isinstance(g["swap"], dict):
+                    busy.add(int(g["swap"]))
+        if tid in busy:
+            error(self, "Swap leagues", _("This club already plays in a new league of your world."))
+            return
+        d = SwapDialog(self, self.project, tid, busy)
+        if not (d.finish() and d.picked is not None):
+            return
+        self.drop_swap(tid)
+        e.setdefault("swaps", []).append([tid, d.picked])
+        self.project.touch()
+
+    def players(self):
+        tid, it = self.selected_tid()
+        if tid is not None:
+            self.app.page("Players").show_club(str(tid))
+            self.app.open_page("Players")
+
+
+class AfterBuild(QDialog):
+    """what Build and install did, step by step, and what is left to do"""
+
+    def __init__(self, parent, info):
+        super().__init__(parent)
+        from ..game import Game
+        from .. import VERSION
+        self.setWindowTitle(_("Build finished"))
+        self.setMinimumWidth(620)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(24, 20, 24, 18)
+        v.setSpacing(12)
+        top = QLabel(_("BUILD FINISHED · %d s") % info.get("secs", 0))
+        top.setObjectName("eyebrow")
+        v.addWidget(top)
+        # 26.11.2026 (the exe test of 242959dd): the last place still saying "_FL26Megapack is installed."
+        shown = shown_world(getattr(parent, "app", None), info["world"])
+        t = QLabel(_("%s is installed.") % shown)
+        t.setObjectName("bigtitle")
+        t.setWordWrap(True)
+        v.addWidget(t)
+        running = info["running"] if "running" in info else Game.running()[0]   # (Build's worker asked)
+        steps = [("ok", _("World built"), shown),
+                 ("ok", _("Leagues and clubs"), _("%d leagues · %d new clubs") % (info["leagues"], info["clubs"])),
+                 ("ok", _("Modules installed and switched on"), _("version %s") % VERSION),
+                 ("ok", _("In the game"), _("switched on in sider.ini"))]
+        steps.append(("warn", _("The game is running with the old world: restart it to play the new one"), "")
+                     if running else ("ok", _("Start the game to play it"), ""))
+        import time
+        from .. import game as G
+        self.world = info["world"]
+        self.edit = info["edit"] if "edit" in info else G.old_edit(time.time() - info.get("secs", 0) - 5)
+        if self.edit:
+            # B348 (07.11.): an Edit save of the world's older build lists players the new build no
+            # longer has -- a new Master League crashed at its first match (0x141333485, an empty
+            # line-up), not only showed old names
+            # in Before you play, not in the steps: a step row is one line and cut the warning off
+            warns = [_("An Edit save from before this Build can crash a new Master League: its squads "
+                       "can list players this world no longer has. Move it aside before you start a career."),
+                     _("An Edit save from before this Build is in the game's save folder. It hides "
+                       "the new squads and names in Exhibition and Edit mode, and clubs added since "
+                       "are missing from Other European: move it aside. A new Edit save, made after "
+                       "this Build, has them all.")]
+        else:
+            warns = []
+        box = QFrame()
+        box.setObjectName("card")
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(18, 6, 18, 6)
+        for n, (kind, text, right) in enumerate(steps):
+            h = QHBoxLayout()
+            h.setContentsMargins(0, 8, 0, 8)
+            mark = QLabel("✓" if kind == "ok" else "!")
+            mark.setObjectName("tick_" + kind)
+            mark.setFixedWidth(22)
+            h.addWidget(mark)
+            lab = QLabel(text)
+            lab.setWordWrap(True)
+            h.addWidget(lab, 1)
+            r = QLabel(right)
+            r.setObjectName("subtle")
+            h.addWidget(r)
+            bv.addLayout(h)
+            if n < len(steps) - 1:
+                line = QFrame()
+                line.setObjectName("rowline")
+                bv.addWidget(line)
+        v.addWidget(box)
+        note = QFrame()
+        note.setObjectName("bluecard")
+        nv = QVBoxLayout(note)
+        nv.setContentsMargins(18, 12, 18, 12)
+        h2 = QLabel(_("Before you play"))
+        h2.setObjectName("cardtitle")
+        nv.addWidget(h2)
+        for text in warns:
+            l = QLabel("! " + text)
+            l.setObjectName("tick_warn")
+            l.setWordWrap(True)
+            nv.addWidget(l)
+        for text in [_("Start a new Master League career: a career saved before keeps the old world.")]                 + info.get("notes", []):
+            l = QLabel(text)
+            l.setWordWrap(True)
+            nv.addWidget(l)
+        v.addWidget(note)
+        bb = QHBoxLayout()
+        bb.addStretch(1)
+        if self.edit:
+            self.b_edit = QPushButton(_("Move the Edit save aside"))
+            self.b_edit.clicked.connect(self.edit_aside)
+            bb.addWidget(self.b_edit)
+        if running:
+            b = QPushButton(_("Close the game"))
+            b.clicked.connect(self.close_game)
+            bb.addWidget(b)
+        ok = QPushButton(_("Done"))
+        ok.setObjectName("primary")
+        ok.clicked.connect(self.accept)
+        bb.addWidget(ok)
+        v.addLayout(bb)
+
+    def edit_aside(self):
+        from .. import game as G
+        try:
+            name = G.edit_aside(self.world)
+        except OSError as e:
+            if not denied(self, e):                   # a game under Program Files (B43)
+                error(self, "Move the Edit save aside", str(e))
+            return
+        self.b_edit.setEnabled(False)
+        info(self, "Move the Edit save aside",
+             _("The Edit save is now %s, in the same folder. The game makes a new one; to get the old one "
+               "back, rename it to EDIT00000000.") % name)
+
+    def close_game(self):
+        from ..game import EXE_NAMES
+        import subprocess
+        if ask(self, "Close the game", _("Close the game now? Anything not saved in it is lost.")):
+            for n in EXE_NAMES:
+                subprocess.run(["taskkill", "/im", n], capture_output=True, creationflags=0x08000000)
+            self.accept()
+
+
+FOR_MODDERS = ("For modders. Build and install makes a world of your own from your leagues, clubs and players. "
+               "To play a ready modpack you do not need it: My world > + Add... its zip, then Start the game.")
+
+
+class Build(BuilderPage):
+    title = "Build"
+    hint = ("Make a world of your own from your leagues and put it in the game. Build and install does all "
+            "of it in one go; the steps one at a time and Export the world are under Step by step.")
+    help = ("The steps, in order:\n"
+            "0. Install the modules: puts Mod Studio's modules into sider. Once, and again after every new "
+            "version of Mod Studio.\n"
+            "1. Check the plan: reads your leagues and says what will be built and what is wrong. It changes "
+            "nothing.\n"
+            "2. Build the world: writes your leagues, clubs, players, cups and pictures into a folder in "
+            "SiderAddons\\livecpk.\n"
+            "3. Switch it on: adds the world to sider.ini, so the game loads it.\n"
+            "4. After a start: start the game, then press this. It reads sider.log and says whether every "
+            "module worked.\n\n"
+            "After building again, start a new Master League career: a career saved before keeps the old world.")
+
+    zip_notice = True       # B487c: Make it editable... does not carry these changes (ui.Page)
+
+    def __init__(self, app):
+        super().__init__(app)
+        # 0.2.4: Build is for modders; a player with a ready modpack never needs it (beta testers
+        # pressed Build and install on an installed Modpack, 14.10.)
+        note = QLabel(_(FOR_MODDERS))
+        note.setWordWrap(True)
+        note.setObjectName("banner_warn")
+        self.outer.addWidget(note)
+        self.steps = []
+        # 0.2.4: three to a row, so no button is cut off at the window's usual 1080 width (exe test)
+        bar = QGridLayout()
+        for text, fn, kind in (("0. Install the modules", self.do_install, None),
+                               ("1. Check the plan", self.do_plan, None),
+                               ("2. Build the world", self.do_build, None),
+                               ("3. Switch it on", self.do_on, None),
+                               ("4. After a start: check", self.do_check, None)):
+            b = QPushButton(_(text))
+            if kind:
+                b.setObjectName(kind)
+            b.clicked.connect(fn)
+            bar.addWidget(b, len(self.steps) // 3, len(self.steps) % 3)
+            self.steps.append(b)
+        b = QPushButton(_("Export the world..."))
+        b.setToolTip(_("One .zip of the built world for another PC: the world folder, its world file with the "
+                       "players who get a generated face, and a read-me. The other PC installs it on Import "
+                       "your world and needs Mod Studio's modules (the face pack)."))
+        b.clicked.connect(self.do_export)
+        bar.addWidget(b, 1, 2)
+        self.steps.append(b)
+        # 0.2.4: which world Build and install makes, right above the button (exe test 14.10.: the
+        # page did not say which world was open, only a small "World ...: built" under the steps)
+        self.what = QLabel()
+        self.what.setWordWrap(True)
+        self.what.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.what.setStyleSheet("font-size: 11pt;")
+        self.outer.addWidget(self.what)
+        # 0.2.4: where a world of your own starts (exe test 14.10.: the page built the open world
+        # and said nothing of how to make one)
+        start = QHBoxLayout()
+        for text, fn in (("New world", self.new_world), ("Open a world...", lambda: self.app.page("NewLeagues").open_recipe()),
+                         ("Add leagues", lambda: self.app.open_page("Leagues"))):
+            b = QPushButton(_(text))
+            b.clicked.connect(fn)
+            start.addWidget(b)
+            self.steps.append(b)
+        start.addWidget(hint(_("A world of your own: New world, then add its leagues on the Leagues tab. "
+                               "Build and install puts it in the game.")), 1)
+        self.outer.addLayout(start)
+        one = QHBoxLayout()
+        self.b_all = QPushButton(_("Build and install"))
+        self.b_all.setObjectName("primary")
+        self.b_all.setStyleSheet("font-size: 10pt; font-weight: bold; padding: 9px 24px;")
+        self.b_all.setToolTip(_("Installs the modules, builds the world, switches it on and says what is left"))
+        self.b_all.clicked.connect(self.build_all)
+        self.steps.append(self.b_all)
+        one.addWidget(self.b_all)
+        one.addWidget(hint(_("Puts Mod Studio's modules in, builds your world and switches it on in the game.")), 1)
+        self.outer.addLayout(one)
+        cards = QHBoxLayout()
+        cards.setSpacing(14)
+        clc = FitCard()
+        clc.setObjectName("card")
+        cl = QVBoxLayout(clc)
+        cl.setContentsMargins(18, 14, 18, 14)
+        cl.setSpacing(8)
+        t2 = QLabel(_("New clubs"))
+        t2.setObjectName("cardtitle")
+        cl.addWidget(t2)
+        cards.addWidget(clc)
+        # the cards scroll on their own: on a short window (Windows scaling up) they kept their
+        # height and ran over the log under them (LaraCroft, 06.10.)
+        holder = QWidget()
+        holder.setLayout(cards)
+        cards.setContentsMargins(0, 0, 0, 0)
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QScrollArea.NoFrame)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sa.setWidget(holder)
+        sa.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        self.cards_area, self.cards_holder = sa, holder
+        # 0.2.4: the one button in sight; the world's options and the single steps one click away
+        self.opts = Fold("World options: country cups, kits and faces of the new clubs",
+                         app, "build_opts")
+        self.opts.body.addWidget(sa, 10)
+        self.outer.addWidget(self.opts)
+        self.stepfold = Fold("Step by step, and Export the world", app, "build_steps")
+        # a wrapped hint above the buttons made the layout cut off their second row: it is the tooltip
+        self.stepfold.head.setToolTip(_("What Build and install does, one step at a time (the ? next to "
+                                        "the title says what each step does). Export the world makes one "
+                                        ".zip of your world for other people."))
+        barw = QWidget()
+        bar.setContentsMargins(0, 0, 0, 0)
+        barw.setLayout(bar)
+        barw.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)   # the second row is not squeezed
+        self.stepfold.body.addWidget(barw)
+        self.outer.addWidget(self.stepfold)
+        self.cupdraw = QComboBox()
+        for v, t in (("seeded", _("Seeded: top division clubs meet the lower leagues first")),
+                     ("random", _("Random: a blind draw")),
+                     ("off", _("Off: as the game fills it (list order)"))):
+            self.cupdraw.addItem(t, v)
+        self.cupdraw.currentIndexChanged.connect(self.set_cupdraw)
+        draw_label = QLabel(_("Country cup draw"))
+        draw_label.setBuddy(self.cupdraw)
+        self.cupdraw.setAccessibleName(_("Country cup draw"))
+        self.cupdraw_row = noted(draw_label, self.cupdraw,
+                                hint(_("the national cups of your leagues; seeded also spreads the top "
+                                       "clubs over both halves of the bracket")))
+        self.opts.body.insertWidget(0, self.cupdraw_row)
+        self.mkits = QCheckBox(_("Kits made in the clubs' colours"))
+        tip = ("On (with Kit Server installed): every new club without kits of its own gets home, away, third and "
+               "goalkeeper kits made in its shirt colours (or its crest's), with its crest on the chest, when the "
+               "world is switched on. A crest you change later goes on the kits at the next switch-on.")
+        self.mkits.setToolTip(_(tip))
+        self.mkits.toggled.connect(self.set_mkits)
+        cl.addWidget(noted(self.mkits, helpmark(tip), hint(_("a whole league's kits at once, with the crest on the "
+                                                             "chest; off = the new clubs keep the kit borrowed "
+                                                             "from the game"))))
+        self.rkits = QCheckBox(_("Kits made for clubs in a game club's place"))
+        tip = ("On: a club that took the place of a club of the game (NewLife's Bring the game's leagues to this "
+               "season) gets kits made in its own colours, as a new club does. Off: it keeps the kit of the game "
+               "or of your kit pack for that place, which can be the kit of the club that left.")
+        self.rkits.setToolTip(_(tip))
+        self.rkits.toggled.connect(self.set_rkits)
+        cl.addWidget(noted(self.rkits, helpmark(tip), hint(_("off = the kit of the club that left stays; "
+                                                             "takes effect when the world is switched on"))))
+        self.ekits = QCheckBox(_("Plain kits to change in Edit mode"))
+        self.ekits.setToolTip(_("On: the new clubs get no kit borrowed from a club of the game. A borrowed kit is "
+                                "a licensed one, and the game's Edit mode refuses it (\"You cannot edit this "
+                                "strip\"). Without one each new club wears a plain kit that Edit > Teams > Strip "
+                                "changes like any other, Paste Image included. Build again after changing this."))
+        self.ekits.toggled.connect(self.set_ekits)
+        cl.addWidget(noted(self.ekits, helpmark(
+            "On: the new clubs get no kit borrowed from a club of the game. A borrowed kit is "
+            "a licensed one, and the game's Edit mode refuses it (\"You cannot edit this "
+            "strip\"). Without one each new club wears a plain kit that Edit > Teams > Strip "
+            "changes like any other, Paste Image included. Build again after changing this."),
+            hint(_("instead of the kits above: with this on, Kit Server does not dress the new "
+                   "clubs, so the made kits are switched off"))))
+        self.ekits.toggled.connect(lambda on: self.mkits.setEnabled(not on))
+        self.ekits.toggled.connect(lambda on: self.rkits.setEnabled(not on and self.mkits.isChecked()))
+        self.mkits.toggled.connect(lambda on: self.rkits.setEnabled(on and not self.ekits.isChecked()))
+        self.pfaces = QCheckBox(_("Faces from the regen face pack for new players"))
+        tip = ("On: every new player without a face of his own gets a face of the regen face pack by his "
+               "nationality. Off: new players keep the look the game gives them, or the one you set in the "
+               "game's Edit mode (it was covered by a pack face in Master League).")
+        self.pfaces.setToolTip(_(tip))
+        self.pfaces.toggled.connect(self.set_pfaces)
+        cl.addWidget(noted(self.pfaces, helpmark(tip), hint(_("off = the looks from Edit mode stay; "
+                                                               "takes effect at the next Build"))))
+        # 0.2.5 (mato 27.10.): more than 30 players at a new club, up to 35 (40 is the game's wall for
+        # one club, and a club at it can sign nobody)
+        self.squad = QSpinBox()
+        self.squad.setRange(B.SQUAD_BASE, B.SQUAD_MAX)
+        tip = ("How many players each new club has: 30, or more up to 35. A NewLife league you added before "
+               "keeps the squads it was added with until NewLife Database > More > Update my leagues takes "
+               "them again at the new size. Build again and start a new career after changing this.")
+        self.squad.setToolTip(_(tip))
+        self.squad.valueChanged.connect(self.set_squad)
+        cl.addWidget(noted(QLabel(_("Players per new club")), self.squad, helpmark(tip),
+                           hint(_("30 to 35; takes effect at the next Build"))))
+        self.b_euro = QPushButton(_("Build only the European cups..."))
+        self.b_euro.setToolTip(_("A world with nothing but the new Champions League and Europa League (league "
+                                 "phase of 36 and play-off) and, when enabled in Cups > Continental > UEFA, the Conference League: "
+                                 "no new leagues, the game's clubs and leagues as they are. Your own world is "
+                                 "not changed."))
+        self.b_euro.clicked.connect(self.do_europe_only)
+        self.stepfold.body.addWidget(noted(self.b_euro, helpmark(
+            "A world with nothing but the new Champions League and Europa League (league "
+            "phase of 36 and play-off) and, when enabled in Cups > Continental > UEFA, the Conference League: "
+            "no new leagues, the game's clubs and leagues as they are. Your own world is "
+            "not changed."), hint(_("a world with just the new European format and the game's own leagues and "
+                                         "clubs: no new leagues"))))
+        cl.addStretch(1)
+        self.state = hint("")
+        self.outer.addWidget(self.state)
+        # Build simplifications (jibibi, vmican 19.10.): every problem of the plan in one list, each
+        # with where it is and Go there, instead of the first one in the log and the next after it
+        self.prob_box = QWidget()
+        pv = QVBoxLayout(self.prob_box)
+        pv.setContentsMargins(0, 0, 0, 0)
+        ph = QHBoxLayout()
+        self.prob_title = QLabel("")
+        self.prob_title.setWordWrap(True)
+        self.prob_title.setObjectName("banner_warn")
+        self.b_go = QPushButton(_("Go there"))
+        self.b_go.setToolTip(_("Opens the page of the problem picked, at its league, club or players"))
+        self.b_go.clicked.connect(self.go_there)
+        ph.addWidget(self.prob_title, 1)
+        ph.addWidget(self.b_go)
+        pv.addLayout(ph)
+        self.problems = QTreeWidget()
+        self.problems.setRootIsDecorated(False)
+        self.problems.setAlternatingRowColors(True)
+        self.problems.setHeaderLabels([_("Where"), _("Problem")])
+        self.problems.setColumnWidth(0, 260)
+        self.problems.setMaximumHeight(180)
+        self.problems.itemDoubleClicked.connect(lambda *_a: self.go_there())
+        self.problems.currentItemChanged.connect(
+            lambda it, _o: self.b_go.setEnabled(bool(it and it.data(0, Qt.UserRole))))
+        pv.addWidget(self.problems)
+        self.prob_box.hide()
+        self.outer.addWidget(self.prob_box)
+        self.out = QPlainTextEdit()
+        self.out.setObjectName("log")
+        self.out.setReadOnly(True)
+        self.out.setMinimumHeight(140)
+        self.outer.addWidget(self.out, 1)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        # all the cards need when the window has room for them, so no scroll bar and no gap
+        need = self.cards_holder.heightForWidth(self.cards_area.viewport().width())
+        if need > 0:
+            self.cards_area.setMaximumHeight(need + 2)
+
+    def shown(self):
+        self.need_tables()
+        self.refresh()
+
+    def set_cupdraw(self, i):
+        v = self.cupdraw.itemData(i)
+        if (self.project.recipe.get("cup_draw") or "seeded") != v:
+            if v == "seeded":
+                self.project.recipe.pop("cup_draw", None)
+            else:
+                self.project.recipe["cup_draw"] = v
+            self.project.touch()
+
+    def set_squad(self, n):
+        if B.squad_of(self.project.recipe) != n:
+            if n == B.SQUAD_BASE:
+                self.project.recipe.pop("squad", None)
+            else:
+                self.project.recipe["squad"] = n
+            self.project.touch()
+
+    def set_ekits(self, on):
+        if bool(self.project.recipe.get("editable_kits")) != on:
+            if on:
+                self.project.recipe["editable_kits"] = True
+            else:
+                self.project.recipe.pop("editable_kits", None)
+            self.project.touch()
+
+    def set_pfaces(self, on):
+        if (self.project.recipe.get("pack_faces") is not False) != on:
+            if on:
+                self.project.recipe.pop("pack_faces", None)
+            else:
+                self.project.recipe["pack_faces"] = False
+            self.project.touch()
+
+    def set_mkits(self, on):
+        if (self.project.recipe.get("make_kits") is not False) != on:
+            if on:
+                self.project.recipe.pop("make_kits", None)
+            else:
+                self.project.recipe["make_kits"] = False
+            self.project.touch()
+
+    def set_rkits(self, on):
+        if (self.project.recipe.get("replaced_kits") is not False) != on:
+            if on:
+                self.project.recipe.pop("replaced_kits", None)
+            else:
+                self.project.recipe["replaced_kits"] = False
+            self.project.touch()
+
+    def ready_live(self):
+        """the switched-on worlds that came ready from Install mods (a zip): Build only switches
+        such a world off, or builds the open recipe over it"""
+        from .. import installer as I
+        g = self.app.game
+        if not g.ok():
+            return []
+        try:
+            return [w for w in self.project.live_worlds() if I.ready_world(g, w)]
+        except Exception:
+            return []
+
+    def ready_blocks(self, asks=True):
+        """Build is not for a ready world: say what to do instead (beta testers pressed Build after
+        installing the Modpack and lost it); True when the step must not run.
+        B60: only the ready world itself is blocked. Another world (NewLife, a new world) may be
+        built while a ready world is on: that switches the ready one off, and Put in the game on its
+        card brings it back with its careers (each world keeps its own save folder), so the user is
+        asked instead of sent round through another world first. asks=False: the step switches
+        nothing (the plan), so it just runs."""
+        ready = self.ready_live()
+        if not ready:
+            return False
+        w = ", ".join(shown_world(self.app, x) for x in ready)
+        mine = self.project.recipe.get("world", "").strip()
+        if mine not in ready:
+            if not asks:
+                return False
+            return not ask(self, "Build", _(
+                "%s is in the game now: a ready world, installed from a zip.\n\nBuilding %s puts %s in "
+                "the game instead and switches %s off. Nothing of it is deleted: it stays in My world, "
+                "and Activate on its card brings it back, with its own Master League careers.\n\n"
+                "Build %s?") % (w, mine, mine, w, mine))
+        info(self, "Build", _("%s is on: a ready world, installed from a zip. It is built already: press "
+                              "Start the game and start a new Master League.\n\nBuild makes the world of your own "
+                              "leagues and would switch %s off. To build your own leagues, put your own "
+                              "world in the game first (My world > Activate), or remove the ready one "
+                              "(My world > More > Import a world zip > Remove).") % ((shown_world(self.app, w),) * 2)
+             + "\n\n" + _("To change %s itself: My world > Make it editable...") % shown_world(self.app, w))
+        return True
+
+    def refresh(self):
+        g = self.app.game
+        w = self.project.recipe.get("world", "")
+        self.cupdraw.blockSignals(True)
+        self.cupdraw.setCurrentIndex(max(0, self.cupdraw.findData(self.project.recipe.get("cup_draw") or "seeded")))
+        self.cupdraw.blockSignals(False)
+        self.ekits.blockSignals(True)
+        self.ekits.setChecked(bool(self.project.recipe.get("editable_kits")))
+        self.ekits.blockSignals(False)
+        self.squad.blockSignals(True)
+        self.squad.setValue(B.squad_of(self.project.recipe))
+        self.squad.blockSignals(False)
+        self.mkits.blockSignals(True)
+        self.mkits.setChecked(self.project.recipe.get("make_kits") is not False)
+        self.mkits.blockSignals(False)
+        self.mkits.setEnabled(not self.ekits.isChecked())
+        self.rkits.blockSignals(True)
+        self.rkits.setChecked(self.project.recipe.get("replaced_kits") is not False)
+        self.rkits.blockSignals(False)
+        self.rkits.setEnabled(self.mkits.isChecked() and not self.ekits.isChecked())
+        self.pfaces.blockSignals(True)
+        self.pfaces.setChecked(self.project.recipe.get("pack_faces") is not False)
+        self.pfaces.blockSignals(False)
+        built = os.path.exists(os.path.join(g.livecpk_dir, w)) if g.ok() else False
+        missing = B.modules_missing(g.folder) if g.ok() else []
+        bits = [_("World %s: %s") % (shown_world(self.app, w), _("built") if built else _("not built yet"))]
+        if g.ok():
+            # (the same answer as the box at the top: this line said "installed" beside "3 older"
+            # there, it only looked at sider.ini; UI tour 11.11.)
+            from .. import checks
+            state = checks.modules_state(g) if not missing else None
+            if missing:
+                say = _("%d missing: Home > Install now") % len(missing)
+            elif state and state["missing"]:
+                say = _("%d missing: Home > Install now") % len(state["missing"])
+            elif state and state["changed"]:
+                say = _("%d older") % len(state["changed"])
+            elif state and state["off"]:
+                say = _("%d off") % len(state["off"])
+            else:
+                say = _("installed")
+            bits.append(_("Mod Studio's modules: %s") % say)
+        r = self.project.recipe
+        # the world's name and size are on its card in My world, above the tabs
+        self.what.setText(html.escape(self.file_text(w), quote=False))
+        mine = r.get("world", "").strip()
+        ready = [x for x in self.ready_live() if x == mine]      # B60: only the ready world itself
+        seen = [shown_world(self.app, x) for x in ready]          # "GigaPack 1.0", not _FL26Megapack (26.11.)
+        for b in self.steps[1:4] + [self.b_all]:          # plan, build, switch on, Build and install
+            b.setEnabled(not ready)
+            b.setToolTip(_("Off: %s is a ready world from Import your world. It is built already.") % ", ".join(seen)
+                         if ready else "")
+        if ready:
+            bits.insert(0, _("%s came from a zip and is built already: no Build needed. To play it, press Activate "
+                             "on its card, then Start the game. Changes made on the tabs do not reach a zip world "
+                             "yet.") % ", ".join(seen))
+        self.state.setText("   ·   ".join(bits))
+        self.app.update_world_bar()
+
+    def new_world(self):
+        """an empty world, then the Leagues page to add its leagues"""
+        was = self.project.recipe
+        self.app.page("NewLeagues").new_recipe()
+        if self.project.recipe is not was:
+            self.app.open_page("Leagues")
+
+    def file_text(self, w):
+        """where the open world is kept: its own file, or the copy the last Build kept"""
+        if self.project.path:
+            return _("File: %s") % self.project.path
+        kept = os.path.join(self.project.copies_dir(), w + ".json")
+        if os.path.exists(kept):
+            return _("File: Mod Studio's copy from the last Build (%s)") % kept
+        return _("File: not saved yet")
+
+    def say(self, text, kind=None):
+        if kind is not None:
+            return super().say(text, kind)
+        self.out.appendPlainText(tr(str(text)))
+
+    def plan(self):
+        return plan_of(*self.plan_args(), src=getattr(self.project, "path", None))
+
+    def plan_args(self):
+        """what plan() works from, after the checks that read the window (the page's own state):
+        (recipe, the game's tables, the game)"""
+        self.app.page("NewLeagues").set_world()
+        r = self.project.recipe
+        if self.project.base is None:
+            raise B.BuildError(_("no game tables -- Settings > Unpack the game's tables"))
+        if not self.app.game.ok():
+            raise B.BuildError(_("no game folder -- Game > Choose the game folder"))
+        if not r["world"].startswith("_FL26"):
+            raise B.BuildError(_("the world name must start with _FL26"))
+        if not r["leagues"] and not B.has_edits(r):
+            raise B.BuildError(_("nothing to build: add a league or change one of the game's -- or, for "
+                                 "the new European cups alone, press \"Only the new European cups...\""))
+        # mato 07.11.: a recipe made for FL 2027 (the Megapack's says "game": "fl27") is not built in FL26
+        want = str(r.get("game") or "").lower()
+        have = "fl27" if B.is_fl27(self.app.game.folder) else "fl26"
+        if want in ("fl26", "fl27") and want != have:
+            raise B.BuildError((_("%s is a recipe for FL 2027: choose FL 2027's folder (Game ▾) and Build there.")
+                                if want == "fl27" else
+                                _("%s is a recipe for FL26: choose FL26's folder (Game ▾) and Build there."))
+                               % r["world"])
+        return r, self.project.base, self.app.game
+
+    def plan_bg(self, then, busy):
+        """plan() and the NewLife clubs' ids pinned (pin_newlife) in a worker, then(pl) on the window's
+        thread. B480 (16.11.2026): on the window's thread the GigaPack's plan stood it still 2.4 s
+        after the Build click (lbplayers.check and newlife_tids under leaguebuilder.plan; the stall
+        recorder). The Build buttons are off meanwhile; a BuildError is said as before"""
+        def said(e):
+            self.out.clear()
+            self.say(_("error: %s") % tr(str(e)))
+            self.show_problems(e)
+            if not getattr(e, "problems", None):
+                # B533 (27.11.2026, rc0411c D3b: a league taken out of the GigaPack, then Build and install
+                # "did nothing" -- the plan's error was only in the log, under the page's fold): a box
+                error(self, "Build", _("Build did not start:") + "\n\n" + tr(str(e)))
+        try:
+            args = self.plan_args()
+        except B.BuildError as e:
+            said(e)
+            return
+        back = self._hold(busy)
+        gen = [getattr(self.project, "_gen", 0)]
+        src = getattr(self.project, "path", None)
+
+        def moved():
+            """the recipe changed while the worker read it (the other pages stay usable): plan again"""
+            if getattr(self.project, "_gen", 0) == gen[0] and self.project.recipe is args[0]:
+                return False
+            back()
+            self.plan_bg(then, busy)
+            return True
+
+        def job(_progress):
+            try:
+                pl = plan_of(*args, src=src)
+                return pl, B.pin_newlife(args[0], args[1], pl)
+            except B.BuildError as e:
+                return e
+
+        def done(r):
+            if not isinstance(r, B.BuildError) and r[1]:
+                same = getattr(self.project, "_gen", 0) == gen[0]
+                self.project.touch()       # NewLife clubs keep these world ids from now on
+                if same:
+                    gen[0] = getattr(self.project, "_gen", 0)
+            if moved():
+                return
+            back()
+            if isinstance(r, LineageAsk):
+                said(r)
+                if self.ask_lineage(r.ask, self.project.recipe):
+                    self.plan_bg(then, busy)
+                return
+            if isinstance(r, B.BuildError):
+                said(r)
+                return
+            then(r[0])
+
+        def failed(tb):
+            if moved():
+                return
+            back()
+            self.out.clear()
+            self.say(_("unexpected error:") + "\n" + tb)
+        run_job(job, done, failed)
+
+    def ask_lineage(self, e, recipe, root=None):
+        """review 18.11.2026: find met a ledger of the world's name with half of this recipe's leagues and
+        clubs (idledger.LedgerAsk). Two buttons: "It is that world" puts its lineage in the recipe
+        (id_lineage), "A different world" puts it in id_not_lineages; root: a built world that is not
+        the open recipe -- its plan gets it (idledger.stamp_plan). True when one was pressed"""
+        import idledger
+        box = QMessageBox(self)
+        box.setWindowTitle(_("Ids of the world"))
+        box.setText(tr(str(e)) + "\n\n" + _("It is that world: this Build and export follow version %s and keep "
+                                            "its ids (Install offers an Update where they are kept). A different "
+                                            "world: its ids are left out and this one starts its own.") % e.version)
+        same = box.addButton(_("It is that world"), QMessageBox.AcceptRole)
+        other = box.addButton(_("A different world"), QMessageBox.DestructiveRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is same:
+            put = {idledger.LINEAGE_KEY: e.lineage}
+        elif box.clickedButton() is other:
+            put = {idledger.NOT_LINEAGES_KEY: sorted(set(recipe.get(idledger.NOT_LINEAGES_KEY) or []) | {e.lineage})}
+        else:
+            return False
+        if root:
+            idledger.stamp_plan(root, put)
+        else:
+            recipe.update(put)
+            self.project.touch()
+        return True
+
+    def _hold(self, busy):
+        """the Build buttons off and the bottom bar busy while a worker gets a Build ready; returns
+        what puts them back"""
+        was = [(b, b.isEnabled()) for b in self.steps]
+        for b in self.steps:
+            b.setEnabled(False)
+        self.app.busy(True, busy)
+
+        def back():
+            self.app.busy(False)
+            for b, on in was:
+                b.setEnabled(on)
+        return back
+
+    def keep_copy_bg(self, then, busy):
+        """Project.keep_copy with the recipe's text made by a worker (B480: 2.1-2.4 s of a stopped
+        window after "Build and install?" with the GigaPack, json.dumps under keep_copy); then(path
+        or None) on the window's thread"""
+        back = self._hold(busy)
+
+        def got(path):
+            back()
+            then(path)
+        self.project.keep_copy_bg(got)
+
+    def do_europe_only(self):
+        """#36: the new European format with the game's own leagues and clubs, and nothing else.
+        An empty recipe builds just that (leaguebuilder.build always reshapes the European cups),
+        so this builds one into a world of its own and leaves the recipe being edited alone."""
+        if self.ready_blocks():
+            return
+        from PySide6.QtWidgets import QInputDialog
+        title = _("Only the new European cups...")
+        if self.project.base is None:
+            error(self, title, _("no game tables -- Settings > Unpack the game's tables"))
+            return
+        if not self.app.game.ok():
+            error(self, title, _("no game folder -- Game > Choose the game folder"))
+            return
+        uecl = bool(self.project.recipe.get("uecl", True))
+        name, ok = QInputDialog.getText(
+            self, title, _("A world with the new Champions League and Europa League%s and the game's own "
+                           "leagues and clubs. Only one world can be in the game, so this is instead of "
+                           "a world with new leagues.\n\nName of the world:")
+            % (_(" and the Conference League") if uecl else ""), text=EURO_WORLD)
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        if not name.startswith("_FL26"):
+            error(self, title, _("the world name must start with _FL26"))
+            return
+        if name == self.project.recipe.get("world"):
+            error(self, title, _("%s is the world you are editing: pick another name.") % name)
+            return
+        if not can_write(self, self.app.game):
+            return
+        out = os.path.join(self.app.game.livecpk_dir, name)
+        replace = os.path.exists(out)
+        if replace and not ask(self, title, _("%s exists. Build it again?") % name):
+            return
+        try:
+            pl = B.plan({"world": name, "leagues": [], "edits": {}, "players": {}, "uecl": uecl,
+                         "uecl_logo": self.project.recipe.get("uecl_logo"),
+                         "uecl_name": self.project.recipe.get("uecl_name"),
+                         "game_cups": self.project.recipe.get("game_cups") or [],
+                         "game_europe": self.project.recipe.get("game_europe") or {}}, self.project.base)
+        except B.BuildError as e:
+            self.out.clear()
+            self.say(_("error: %s") % tr(str(e)))
+            self.show_problems(e)
+            return
+        game, base = self.app.game.folder, self.project.base
+
+        def go(log):
+            log(B.describe(pl, base, game))
+            note = database_note(self.project)
+            if note:
+                log("\n" + note + "\n")
+            log(_("building ..."))
+            apart.build(pl, base, game, replace, log)
+            self.project.drop_names()
+            log("\n" + _("Next: switch %s on (it takes the place of any other world), then start the game "
+                          "and start a new Master League career.") % name)
+
+        def switch():
+            # the save folder goes with the world (mato 15.10.): refused here, before the question,
+            # when it cannot (the game running, a save_<world> name taken)
+            sw = save_switch(self, self.app, name, title=title)
+            if sw is None:
+                return
+            text = _("Put %s in the game (switch it on in sider.ini)?") % name
+            if sw.ask_text():
+                text += "\n\n" + sw.ask_text()
+            if ask(self, title, text):
+                def on(log):
+                    snapshot(self.app.game.ini_path, "Your world: switch on " + name, self.app.game.sider_dir)
+                    self.switch_with_saves(sw, name, log, redraw=True)     # right after a Build (B213)
+                    self.project.drop_names()
+                    log("\n" + _("Start the game, then 4. check."))
+                self.run(on)
+                self.app.bus.ini_changed.emit()
+                save_note(self, sw)
+        self.run(go, background=True, done=switch)
+
+    def where_text(self, w):
+        """a problem's place as the list shows it: the league and club, the club of the game by name
+        and team id, both (mato 21.10.: the ids stay visible)"""
+        game = self.project.game_cl or {}
+        label = lambda t: "%s (%d)" % (game[t][0], t) if t in game else str(t)
+        if "players" in w:
+            k = str(w["players"])
+            if k.isdigit():
+                return _("players of %s") % label(int(k))
+            lg, _s, n = k.rpartition("/")
+            return _("players of %s") % (_("%s, club %d") % (lg, int(n) + 1) if n.isdigit() else k)
+        if "place" in w:
+            return _("%s, club %d") % (w["league"], w["place"] + 1)
+        if "league" in w:
+            return w["league"]
+        if "club" in w:
+            return label(w["club"])
+        return ""
+
+    def show_problems(self, err=None):
+        """the plan's problems (leaguebuilder.PlanProblems) in the list above the log; None or
+        another error: the list goes"""
+        self.problems.clear()
+        probs = getattr(err, "problems", None)
+        if not probs:
+            self.prob_box.hide()
+            return
+        for text, w in probs:
+            it = QTreeWidgetItem([self.where_text(w), tr(text)])
+            it.setData(0, Qt.UserRole, w or None)
+            it.setToolTip(1, tr(text))
+            self.problems.addTopLevelItem(it)
+        self.prob_title.setText(_("%d problems to put right before Build. Go there (or a double-click) opens the "
+                                  "page of the one picked; then Check the plan again.") % len(probs)
+                                if len(probs) > 1 else
+                                _("1 problem to put right before Build. Go there (or a double-click) opens its "
+                                  "page; then Check the plan again."))
+        self.problems.setCurrentItem(self.problems.topLevelItem(0))
+        self.b_go.setEnabled(bool(probs[0][1]))
+        self.prob_box.show()
+
+    def go_there(self):
+        it = self.problems.currentItem()
+        w = it.data(0, Qt.UserRole) if it else None
+        if not w:
+            return
+        if "players" in w:
+            self.app.open_page("Players")
+            self.app.page("Players").show_club(str(w["players"]))
+        elif "league" in w:
+            if "place" in w:
+                self.app.open_page("NewClubs")
+                nc = self.app.page("NewClubs")
+                nc.combo.setCurrentText(w["league"])
+                nc.show_clubs()
+                nc.select_place(w["place"])
+            else:
+                self.app.open_page("Leagues")
+                self.app.page("Leagues").show_key("o" + w["league"])
+        elif "club" in w:
+            self.app.open_page("Leagues")
+            if not self.app.page("Leagues").show_game_club(int(w["club"])):
+                self.app.open_page("Players")
+                self.app.page("Players").show_club(str(w["club"]))
+
+    def run(self, what, background=False, done=None, after=None, busy=None):
+        """what(log) on the GUI thread, or with background in a worker with the clock; done() when it
+        went through, after(ok) at the end either way (in the background); busy: what the bottom bar
+        says meanwhile (B134: a switch on and an Export said "Building..." too)"""
+        self.out.clear()
+        self.show_problems(None)
+        if not background:
+            try:
+                what(self.say)
+            except Exception as e:
+                path = access.denied_path(e)
+                if path is not None:                  # a game under Program Files (B14)
+                    self.say(_("stopped: Windows does not let Mod Studio write in %s")
+                             % (path or self.app.game.folder))
+                    denied_box(self, path)
+                elif isinstance(e, B.BuildError):
+                    self.say(_("error: %s") % tr(str(e)))
+                    self.show_problems(e)
+                    if isinstance(e, B.LedgerProblems):
+                        self.ask_retire(e)
+                    if isinstance(e, LineageAsk) and self.ask_lineage(e.ask, self.project.recipe):
+                        self.say(_("Saved in the recipe: press the button again."))
+                else:
+                    import traceback
+                    self.say(_("unexpected error:") + "\n" + traceback.format_exc())
+            self.refresh()
+            return
+        for b in self.steps:
+            b.setEnabled(False)
+        busy = busy or _("Building...")
+        self.app.busy(True, busy)
+        # 0.2.4: the time so far and the step it is at, in the bottom bar and above the log (exe
+        # test 15.10.: a big world builds for 20 minutes with only "Building..." blinking)
+        import time
+        t0, last = time.monotonic(), [""]
+        clock = QTimer(self)
+
+        def tick():
+            m, sec = divmod(int(time.monotonic() - t0), 60)
+            text = "%s %d:%02d" % (busy, m, sec) + ("   ·   " + last[0] if last[0] else "")
+            self.app.status_busy.setText("● " + text)
+            self.state.setText(text)
+            self.app.update_world_bar(text)
+        clock.timeout.connect(tick)
+        clock.start(1000)
+
+        def said(t):
+            self.say(t)
+            line = tr(str(t)).strip().splitlines()
+            if line:
+                last[0] = line[-1][:90]
+
+        ledger = [None]                   # a Build that would break the careers of the last shared version
+
+        def finish(result=None, err=None):
+            clock.stop()
+            self.app.update_world_bar("")
+            self.app.busy(False)
+            for b in self.steps:
+                b.setEnabled(True)
+            if err:
+                self.say(err)
+            self.refresh()
+            if probs[0] is not None:
+                # beta4s 18.11.2026: Check the plan runs here now (B480 review), and its problems never
+                # reached the list above the log -- the list stayed empty, only the log said them
+                self.show_problems(probs[0])
+            self.app.bus.content_changed.emit()
+            if done and not err:
+                done()
+            if after:
+                after(not err)
+            if ledger[0] is not None:
+                self.ask_retire(ledger[0])
+            if lineage[0] is not None and self.ask_lineage(lineage[0].ask, self.project.recipe):
+                self.say(_("Saved in the recipe: press the button again."))
+
+        lineage = [None]                  # idledger.LedgerAsk: which world it is (ask_lineage)
+        probs = [None]                    # a BuildError: its problems in the list (show_problems)
+
+        def job(progress):
+            try:
+                what(lambda t: progress(t))
+            except B.BuildError as e:
+                if access.is_denied(e):
+                    raise                         # to failed: the box that says what to do
+                probs[0] = e
+                if isinstance(e, B.LedgerProblems):
+                    ledger[0] = e
+                if isinstance(e, LineageAsk):
+                    lineage[0] = e
+                return _("error: %s") % tr(str(e))
+            return None
+
+        def failed(tb):
+            path = access.denied_path(tb)
+            if path is None:
+                finish(err=_("unexpected error:") + "\n" + tb)
+                return
+            finish(err=_("stopped: Windows does not let Mod Studio write in %s") % (path or self.app.game.folder))
+            denied_box(self, path)
+        run_job(job, done=lambda r: finish(err=r), failed=failed, progress=said)
+
+    def ask_retire(self, e):
+        """the Retire question after a Build stopped on the ids (retire_box), and Build again"""
+        if getattr(self, "_ledger_asked", False):
+            self._ledger_asked = False    # asked while the Build ran (retire_now): not twice
+            return
+        entries = self.retire_box(e, _("Retire these and Build again"))
+        if entries is None:
+            return
+        import idledger
+        added = idledger.add_retire(self.project.recipe, entries)
+        self.project.touch()
+        self.say(_("%d ids retired in the recipe (id_retire).") % added)
+        self.do_build()
+
+    def retire_now(self, e):
+        """B533 (27.11.2026): the Retire question while the build process waits (apart.build
+        ask_ledger, on the window's thread through MainAsk). Retire: the ids go into the recipe and
+        the same Build goes on -- the recipe's id_retire back to it; else None (the Build stops)"""
+        import copy, idledger
+        self._ledger_asked = True
+        entries = self.retire_box(e, _("Retire these and go on"))
+        if entries is None:
+            return None
+        added = idledger.add_retire(self.project.recipe, entries)
+        self.project.touch()
+        self.say(_("%d ids retired in the recipe (id_retire).") % added)
+        return copy.deepcopy(self.project.recipe.get(idledger.RETIRE_KEY) or {})
+
+    def ledger_asker(self):
+        """the ask_ledger of apart.build for one Build (made here, on the window's thread)"""
+        self._ledger_asked = False
+        self._asker = MainAsk(self.retire_now)
+        return self._asker
+
+    def retire_box(self, e, button):
+        """the entries to retire, or None: a Build stopped because it would drop ids the careers of the world's last shared version
+        hold (leaguebuilder.LedgerProblems, idledger.py): which ones, and a button that writes them
+        into the recipe's id_retire list -- those careers lose them (the game shows an empty place
+        for a player who went) -- so the next Build goes through"""
+        import idledger
+        gone = e.gone or {}
+        n = sum(len(v) for k, v in gone.items() if k != "reused")
+        lines = tr("\n".join(idledger.problem_lines(gone, 12)))
+        version = e.version or _("the version you shared last")
+        entries = idledger.retire_entries(gone, _("retired at the Build of %s") % datetime_today())
+        # only the ids that cannot be retired: listed alone, not among the hundreds that are just gone
+        # (21.11.2026: GigaPack 1.0 with leagues taken out listed 181 cups, 178 of them gone)
+        fixed = {k: [x for x in v if not idledger.retirable(k, x[2])] for k, v in gone.items()}
+        fixed = {k: v for k, v in fixed.items() if v}
+        if not entries or fixed:
+            LongBox(self, "Build", _("This Build would change ids the careers of %s hold, and that cannot be "
+                                     "retired:\n\n%s\n\nPut them back as they were, then Build again.")
+                    % (version, tr("\n".join(idledger.problem_lines(fixed or gone, 12))))).ask()
+            return None
+        big = [k for k in ("leagues", "cups", "clubs") if entries.get(k)]
+        text = (_("This Build would break the careers of %s: %d of its ids are gone and the recipe does not "
+                  "retire them.\n\n%s") % (version, n, lines))
+        if entries.get("players"):
+            text += "\n\n" + _("Players: if they went on purpose (taken out, two copies of one player made one), "
+                               "retire them -- careers of %s go on, and may show a stand-in player where one who "
+                               "went was.") % version
+        if big:
+            text += "\n\n" + _("Clubs, leagues or cups: retired, they are no longer in this version, so a career of "
+                               "%s that has them cannot go on in it -- Install offers those players Replace (a new "
+                               "Master League), not Update.") % version
+        mass = getattr(e, "mass", None) or []
+        if mass:
+            text += "\n\n" + _("WARNING: %d club(s) still in the world lost most of their players' ids (%s). That is "
+                               "most likely a squad Build did not follow, not players taken out: retiring them "
+                               "gives the whole squad new ids.") % (
+                len(mass), "; ".join("%s (%d/%d)" % (nm, k, had) for _t, nm, k, had in mass[:6]))
+        text += "\n\n" + _("Otherwise put them back and Build again.")
+        if not LongBox(self, "Build", text, button).ask():
+            return None
+        if mass and not ask(self, "Build", _("Retire the players of %s anyway? Their careers lose them.")
+                            % ", ".join(nm for _t, nm, _k, _h in mass[:6])):
+            return None
+        return entries
+
+    def do_plan(self):
+        if self.ready_blocks(asks=False):
+            return
+        # review 18.11.2026: the plan and the ledger part in a worker (the GigaPack's ledger is 8.5 MB);
+        # what plan() reads of the window is read here first
+        try:
+            args = self.plan_args()
+        except B.BuildError as e:
+            self.out.clear()
+            self.say(_("error: %s") % tr(str(e)))
+            return
+        src = getattr(self.project, "path", None)
+        folder = self.app.game.folder
+
+        def go(log):
+            pl = plan_of(*args, src=src, warn=True)
+            log(B.describe(pl, args[1], folder))
+            note = exhibition_note(pl)
+            if note:
+                log("\n" + note)
+            ledger_note(pl, log)
+        self.run(go, background=True, busy=_("Checking the plan..."))
+
+    def stale_tables(self, again):
+        """True when the game's tables Mod Studio unpacked are older than the game and the
+        person chose to unpack them first; `again` runs once they are (GitHub #63: tables
+        without the update's data_extra changed the starting elevens of the game's clubs)"""
+        if self.project.own_tables():
+            return False                      # a folder of tables picked by hand: left as it is
+        why = B.tables_stale(self.app.game.folder, self.project.tables_dir())
+        if not why or not ask(self, "Build", _("The game's tables Mod Studio uses are older than the game: %s. "
+                                               "Unpack them again first? It takes about a minute.") % tr(why)):
+            return False
+        self.app.busy(True, _("Unpacking the game's tables"))
+
+        def done(_r):
+            self.app.busy(False)
+            self.project.load_tables()
+            again()
+
+        def failed(tb):
+            self.app.busy(False)
+            error(self, "Build", tb.strip().splitlines()[-1])
+        run_job(lambda progress: self.project.unpack(log=progress), done, failed)
+        return True
+
+    def do_build(self):
+        if self.ready_blocks():
+            return
+        if self.stale_tables(self.do_build):
+            return
+        self.plan_bg(self._build_planned, _("Getting the Build ready"))
+
+    def _build_planned(self, pl):
+        if not can_write(self, self.app.game):       # a game under Program Files (B14)
+            return
+        game = self.app.game.folder
+        out = os.path.join(self.app.game.livecpk_dir, pl["world"])
+        replace = False
+        if os.path.exists(out):
+            if not ask(self, "Build", _("%s exists. Build it again?") % pl["world"]):
+                return
+            replace = True
+        base = self.project.base
+
+        asker = [None]
+
+        def kept_then(kept):
+            # a copy of what is built, opened again at the next start (Project.keep_copy)
+            if kept:
+                self.app.settings["last_recipe"] = kept
+                self.app.status(_("Your world is saved in %s") % kept)
+            asker[0] = self.ledger_asker()
+            self.run(go, background=True)
+
+        def go(log):
+            log(B.describe(pl, base, game))
+            log(_("building ..."))
+            apart.build(pl, base, game, replace, log, ask_ledger=asker[0])
+            self.project.drop_names()
+            log("\n" + _("Next: 3. Switch it on, then start the game."))
+            note = database_note(self.project)
+            if note:
+                log("\n" + note)
+            note = exhibition_note(pl)
+            if note:
+                log("\n" + note)
+        self.keep_copy_bg(kept_then, _("Saving your world"))
+
+    def build_all(self):
+        """0.1.8: one button -- install the modules, build the world, switch it on, then a page
+        that says what was done and what is left (restart the game, a new career)"""
+        if self.ready_blocks():
+            return
+        if self.stale_tables(self.build_all):
+            return
+        self.plan_bg(self._build_all_planned, _("Getting the Build ready"))
+
+    def _build_all_planned(self, pl):
+        if not can_write(self, self.app.game):
+            return
+        game = self.app.game.folder
+        w = pl["world"]
+        replace = os.path.exists(os.path.join(self.app.game.livecpk_dir, w))
+        sw = save_switch(self, self.app, w, title="Build and install")
+        if sw is None:
+            return
+        text = _("Build %s and put it in the game? Mod Studio's modules are installed too; sider.ini is "
+                 "backed up first.") % shown_world(self.app, w)
+        if sw.ask_text():
+            text += "\n\n" + sw.ask_text()
+        if not ask(self, "Build and install", text):
+            return
+        base = self.project.base
+        import time
+        info = {"world": w,
+                "leagues": len(self.project.recipe["leagues"]),
+                "clubs": sum(B.new_club_count(L) for L in self.project.recipe["leagues"])}
+
+        def go(log):
+            snapshot(self.app.game.ini_path, "Build and install " + w, self.app.game.sider_dir)
+            log(_("installing the modules ..."))
+            B.install_modules(game, log=log)
+            log(B.describe(pl, base, game))
+            log(_("building ..."))
+            apart.build(pl, base, game, replace, log, ask_ledger=asker[0])
+            self.switch_with_saves(sw, w, log)
+            self.project.drop_names()
+            info["secs"] = int(time.time() - info["t0"])
+            info["notes"] = [n for n in (sw.note(), database_note(self.project), exhibition_note(pl),
+                                                kits_note(self.project, game)) if n]
+            # B480 (17.11.2026): what the window asks for right after, here: the box's look at the
+            # running game and the Edit save, the header's at the modules, and the world's new plan
+            # (opened after Build, Leagues read the GigaPack's 286 MB plan on the window's thread:
+            # 9 s of a stopped window in the exe test of beta4p)
+            from .. import checks, game as G
+            info["running"] = G.Game.running()[0]
+            info["edit"] = G.old_edit(time.time() - info["secs"] - 5)
+            checks.warm_modules(self.app.game)
+            built_plan(self.app.game, w)
+
+        def done():
+            # the header, the pages and the box on turns of their own (B480: one turn of 1.22 s at
+            # the end of Build in the exe test of beta4p)
+            next_turn(self.app.bus.ini_changed.emit)
+            next_turn(lambda: AfterBuild(self, info).exec())
+
+        asker = [None]
+
+        def kept_then(kept):
+            if kept:
+                self.app.settings["last_recipe"] = kept
+            info["t0"] = time.time()
+            asker[0] = self.ledger_asker()
+            self.run(go, background=True, done=done)
+        self.keep_copy_bg(kept_then, _("Saving your world"))
+
+    def do_on(self, world=None, done=None):
+        """3. Switch it on: the open world; world, a world on disk (My world's Put in the game), may
+        be another one -- a ready world from a zip too, so the ready world in the game does not
+        stop it. True when it started; done(ok) when it is over. B104 (David, 17.10.): in a worker
+        with the clock -- on the GUI thread a switch that drew a world's kits froze the window for a
+        minute, and the clicks made meanwhile landed after it on the cards in their new order"""
+        world = world if isinstance(world, str) else None       # clicked() hands in a bool
+        if not world and self.ready_blocks():
+            return
+        w = world or self.project.recipe.get("world", "").strip()
+        if not can_write(self, self.app.game):
+            return
+        sw = save_switch(self, self.app, w)
+        if sw is None:
+            return
+        text = _("Put %s in the game (switch it on in sider.ini)?") % shown_world(self.app, w)
+        out = [x for x in self.project.live_worlds() if x != w] if world else []
+        if out:
+            text += "\n\n" + _("%s goes out of the game; it stays on disk and in My world.") % ", ".join(
+                shown_world(self.app, x) for x in out)
+        if sw.ask_text():
+            text += "\n\n" + sw.ask_text()
+        if ask(self, "Switch on", text):
+            def go(log):
+                snapshot(self.app.game.ini_path, "Your world: switch on " + w, self.app.game.sider_dir)
+                self.switch_with_saves(sw, w, log)
+                self.project.drop_names()
+                log("\n" + _("Start the game, then 4. check."))
+
+            def over(ok):
+                self.app.bus.ini_changed.emit()
+                if ok:
+                    save_note(self, sw)
+                if done:
+                    done(ok)
+            self.run(go, background=True, after=over, busy=_("Switching %s on") % shown_world(self.app, w))
+            return True
+
+    def switch_with_saves(self, sw, w, log, redraw=False):
+        """Switch on `w`, its save folder first (saves.Switch: the careers of the world going out
+        aside, its own in, mato 15.10.); when the switch stops, the save folders go back as they were"""
+        from .. import saves, installer as I
+        # mato 07.11.: a world for the other game is not switched on (an FL 2027 world breaks FL26)
+        bad = I.wrong_game(self.app.game.folder, os.path.join(self.app.game.livecpk_dir, w), world=w)
+        if bad:
+            raise B.BuildError(bad)
+        try:
+            sw.go(log)
+        except saves.SaveError as e:
+            raise B.BuildError(str(e))
+        try:
+            B.switch_on(w, self.app.game.folder, log=log, redraw=redraw)
+        except BaseException:
+            try:
+                sw.undo(log)
+            except Exception as e:                    # said; the switch's own error goes on up
+                log(_("the save folder could not be put back: %s") % e)
+            raise
+
+    def do_install(self):
+        if not can_write(self, self.app.game):
+            return
+        if ask(self, "Install the modules",
+               _("Copy Mod Studio's modules into %s and load them from sider.ini? "
+                 "Files it replaces are kept in Restore points.") % self.app.game.modules_dir):
+            def go(log):
+                snapshot(self.app.game.ini_path, "Install the modules", self.app.game.sider_dir)
+                B.install_modules(self.app.game.folder, log=log)
+                log("\n" + _("Done. This is needed once, and again after a new version of the program."))
+            self.run(go)
+            self.app.bus.ini_changed.emit()
+
+    def do_check(self):
+        self.run(lambda log: B.check(self.app.game.folder, log=log))
+
+    def do_export(self, world=None):
+        """the built world as one zip for another PC (installer.export_world): its folder, its
+        world file (the newfaces / faceapp lines of the players who get a generated face) and a
+        read-me that says Mod Studio's modules with the face pack are needed. world: a world on
+        disk (a card of My world), else the open one"""
+        from .. import installer as I
+        world = world if isinstance(world, str) else None       # clicked() hands in a bool
+        w = world or self.project.recipe.get("world", "").strip()
+        sd = self.app.game.sider_dir
+        if not w or not os.path.isfile(os.path.join(sd, "livecpk", w, I.WORLD_FILE)):
+            error(self, "Export the world", _("%s is not built yet: 2. Build the world first.") % (w or "?"))
+            return
+        start = os.path.join(self.app.settings.get("export_dir", os.path.expanduser("~")), w + ".zip")
+        out, _f = QFileDialog.getSaveFileName(self, _("Export the world..."), start, "Zip (*.zip)")
+        if not out:
+            return
+        self.app.settings["export_dir"] = os.path.dirname(out)
+        # 17.11.2026 (idledger.py): the version this zip is, and the ids of the version shared before
+        # (this PC's copy of its ledger): the next Build keeps them, and an Install of this zip over
+        # that version is an Update when it keeps them too
+        import idledger
+        mine = self.project.recipe.get("world", "").strip() == w
+        own = self.project.recipe if mine else {"world": w}
+        rpath = getattr(self.project, "path", None) if mine else None
+        found = {}
+
+        def look(_progress=None):
+            # B480: a ledger is megabytes (the GigaPack's 8.5 MB): read in a worker, not the window's thread
+            notes = []
+            # a world that is not the recipe open now: told by its built plan's leagues and clubs
+            like = own if mine else idledger.recipe_of_world(os.path.join(sd, "livecpk"), w)
+            found["own"] = like
+            try:
+                found["prev"] = idledger.find(dict(like, world=w), rpath, os.path.join(sd, "livecpk"), notes)[1]
+            except idledger.LedgerAsk as e:
+                found["ask"] = e
+            found["notes"] = notes
+
+        def looked(_r=None):
+            for t in found.get("notes") or []:
+                self.say(tr(t))
+            if found.get("ask") is not None:
+                # review 18.11.2026: half of its leagues and clubs: the author says which world it is
+                if self.ask_lineage(found["ask"], self.project.recipe if mine else {},
+                                    None if mine else os.path.join(sd, "livecpk", w)):
+                    found.clear()
+                    run_job(look, looked, not_found)
+                return
+            self.export_as(w, out, found.get("own") or own, found.get("prev"), mine)
+
+        def not_found(tb):
+            # review 17.11.2026: a ledger that cannot be read stops the export -- taken as a first
+            # version, the zip would start a new lineage and no Install could update the old one;
+            # 18.11.: so does a recipe whose lineage has no ledger on this PC (idledger.find says where)
+            why = tb.strip().splitlines()[-1].partition(": ")[2] or tb.strip().splitlines()[-1]
+            error(self, "Export the world", _("The export stopped: the ids of the version shared before "
+                                              "cannot be read.") + "\n\n" + tr(why))
+        run_job(look, looked, not_found)
+
+    def export_as(self, w, out, own, prev, mine):
+        """do_export, once the ledger of the version shared before is read: the version, a test zip
+        or not, the export, and the ledger kept in this PC's history (idledger.store_save)"""
+        from .. import installer as I
+        import idledger
+        sd = self.app.game.sider_dir
+        # 18.11.2026 (FL Testovi, beta4t): the recipe's file, as do_export read it (it was do_export's
+        # local only, so every GUI export stopped with NameError here)
+        rpath = getattr(self.project, "path", None) if mine else None
+        dlg = QDialog(self)
+        dlg.setWindowTitle(_("Export the world..."))
+        form = QFormLayout(dlg)
+        form.addRow(wrapped(QLabel(
+            (_("The version of this zip (players see it when they install it; the version you shared last "
+               "was %s):") % prev.get("version")) if prev else
+            _("The version of this zip (players see it when they install it). This is the first version that keeps "
+              "track of the world's ids: the next one you share can then update it without breaking careers."))))
+        edit = QLineEdit(idledger.default_version(own if own.get("world") == w else {}, prev))
+        form.addRow(edit)
+        test = QCheckBox(_("A test zip: do not keep its ids as the version I shared last. It still takes a number "
+                           "of the world's versions, and a tester who has it gets Replace, not Update, for the next "
+                           "real version unless that version has exactly the same ids"))
+        form.addRow(test)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        version = edit.text().strip() or idledger.default_version({}, prev)
+        trial = test.isChecked()
+        got = {}
+
+        def go(log):
+            # review 18.11.2026: export_world keeps the ledger in this PC's history itself, with the zip
+            # (as release.py's export does); a zip that breaks careers is asked about below
+            try:
+                got.update(I.export_world(sd, w, out, log=log, version=version, prev_ledger=prev, test=trial,
+                                          recipe=own, recipe_path=rpath))
+            except (OSError, ValueError, idledger.LedgerError) as e:
+                raise B.BuildError(str(e))
+
+        def keep():
+            """the lineage into the recipe once the ledger is kept (only its ledgers pin a Build of it);
+            a zip whose careers of the version before do not go on: asked whether to keep it as the
+            version shared last (its number is spent either way)"""
+            led = got.pop("ledger_data", None)
+            if led is None or trial:
+                return
+
+            def stored(_r=None):
+                if mine and self.project.recipe.get(idledger.LINEAGE_KEY) != led.get("lineage"):
+                    self.project.recipe[idledger.LINEAGE_KEY] = led.get("lineage")   # only its ledgers pin it
+                    self.project.touch()
+                self.say(_("The ids of %s are kept for the next Build and export.") % version)
+            if got.get("stored"):
+                stored()
+                return
+            c = got.get("careers") or {}
+            if not ask(self, "Export the world",
+                       _("Careers of %s do not go on in %s. Keep %s as the version you shared last anyway? The next "
+                         "Build then keeps its ids instead of those of %s.") % (c.get("after"), version, version,
+                                                                               c.get("after"))):
+                return
+
+            def store(_progress=None):
+                idledger.store_save(led)
+                idledger.stamp_plan(os.path.join(sd, "livecpk", w), {idledger.LINEAGE_KEY: led["lineage"]})
+
+            def not_stored(tb):
+                error(self, "Export the world", _("The ids of %s were not kept:") % version + "\n\n" +
+                      tb.strip().splitlines()[-1])
+            run_job(store, stored, not_stored)
+
+        def careers_text():
+            c = got.get("careers")
+            if not c:
+                return ""
+            if c.get("first"):
+                return "\n\n" + _("Version %s. It is the first that keeps track of the world's ids: an Install of it "
+                                  "over an older version is an Update only where the ids are the same.") % version
+            if c.get("continue_from"):
+                return "\n\n" + _("Version %s. Careers of %s go on in it: Install offers those players an Update.") \
+                    % (version, c["continue_from"])
+            lost = dict(c.get("breaks") or {}, **(c.get("retired") or {}))
+            if not lost and (c.get("rows") or {}).get("ok") is False:
+                # 18.11.2026 evening (rowkeep.py): every id kept, but a competition row of it moved or changed
+                return "\n\n" + _("Version %s. Careers of %s do NOT go on in it (leagues or cups of it are not as "
+                                  "they were in the competition tables: see the export's rows lines): Install tells "
+                                  "those players to start a new Master League.") % (version, c.get("after"))
+            return "\n\n" + _("Version %s. Careers of %s do NOT go on in it (ids gone or retired: %s): Install tells "
+                              "those players to start a new Master League.") % (
+                version, c.get("after"), ", ".join("%d %s" % (n, k) for k, n in sorted(
+                    dict(c.get("breaks") or {}, **(c.get("retired") or {})).items())))
+
+        def done():
+            info(self, "Export the world",
+                 _("Saved %s\n\n%d new players get a generated face (the newfaces / faceapp lines of the world "
+                   "file in the zip). Whoever installs it needs Mod Studio's modules with the face pack "
+                   "(Home > Install now); without them every new player looks "
+                   "the same. The zip has a read-me that says so.") % (out, got.get("face_players", 0))
+                 + _("\n\nIn the same zip: the kits of %d clubs (Kit Server) and the scoreboards of %d leagues "
+                     "(Scoreboard Server).") % (got.get("kits", 0), got.get("scoreboards", 0)) + careers_text()
+                 + ("\n\n" + _("A test zip: its ids are not kept as the version you shared last, and its number "
+                               "is not given to another zip.") if trial else ""))
+            keep()
+        self.run(go, background=True, done=done, busy=_("Exporting %s...") % shown_world(self.app, w))

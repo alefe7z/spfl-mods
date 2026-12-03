@@ -17,4 +17,8 @@ GRAPHICS*
 /jogo/
 /tabelas/
 /build/
+# Código do FL Mod Studio copiado de propósito, com os módulos .dll/.bin
+!/vendor/fl-mod-studio/**
 __pycache__/
+*.pyc
+/dist/

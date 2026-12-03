@@ -1,22 +1,48 @@
 # FL Mod Studio no repositório
 
-O FL Mod Studio está em `vendor/fl-mod-studio` como submódulo do git, fixado na tag `modstudio-0.4.1` do repositório oficial [Matozanato/FootballLife-new-leagues](https://github.com/Matozanato/FootballLife-new-leagues). O código não foi alterado. A licença e os créditos estão em `vendor/fl-mod-studio/LICENSE` e `LICENSE-MIT`. Pela licença, o Mod Studio não pode ser vendido e a marca "Powered by FL ModStudio" deve ser mantida.
+O código do FL Mod Studio 0.4.1 está copiado em `vendor/fl-mod-studio`, sem alterações, a partir da tag `modstudio-0.4.1` do repositório oficial [Matozanato/FootballLife-new-leagues](https://github.com/Matozanato/FootballLife-new-leagues). Ele é idêntico ao zip `FootballLife-new-leagues-modstudio-0.4.1.zip`. A licença e os créditos estão em `vendor/fl-mod-studio/LICENSE` e `LICENSE-MIT`. Pela licença, o Mod Studio não pode ser vendido, a marca "Powered by FL ModStudio" deve ser mantida e as alterações devem ser informadas. As nossas ficam fora de `vendor/`, na pasta `linux/`, e estão descritas em `linux/NOTICE.md`.
 
-## Baixar
+O `.gitignore` bloqueia `.dll`, `.bin` e `.zip` no resto do repositório, mas libera `vendor/fl-mod-studio/`, porque os módulos do Mod Studio fazem parte do código.
+
+## Versão para Linux
+
+Na pasta `linux/` estão:
+
+- `modstudio_linux.py`: o inicializador. Ele roda o Mod Studio original e troca o `os.startfile`, que só existe no Windows, pelo `xdg-open`. Também faz o botão de atualização abrir a página de releases, em vez de instalar a versão do Windows por cima;
+- `build_linux.py`: gera o executável com o PyInstaller;
+- `NOTICE.md`: o que difere da release oficial. Vai junto com o executável.
+
+Para rodar pelo código, sem gerar executável:
 
 ```bash
-git clone --recurse-submodules https://github.com/alefe7z/spfl-mods.git
+pip install PySide6 Pillow capstone py7zr
 ```
-
-Em um clone existente:
 
 ```bash
-git submodule update --init
+python3 linux/modstudio_linux.py
 ```
 
-## Rodar sem Windows (linha de comando)
+Para gerar o executável (`dist/FLModStudio/` e `dist/FLModStudio-0.4.1-linux-x86_64.tar.gz`):
 
-O executável do Windows não abre no Wine (`DLL load failed while importing QtCore`). O construtor de ligas roda direto pelo código-fonte, com Python 3.13 ou mais recente:
+```bash
+pip install pyinstaller
+```
+
+```bash
+python3 linux/build_linux.py --zip FL26ModStudio-0.4.1.zip
+```
+
+O `--zip` é o zip oficial do Windows. Dele vêm o pacote de módulos `pack/`, que é o testado no jogo, e os guias. O md5 do zip é conferido. Sem `--zip`, o script baixa o zip da release. A pasta `dist/` fica fora do controle de versão.
+
+O jogo continua sendo do Windows. No Linux, ele roda pelo Steam (Proton) ou pelo Wine. Em **5. Settings → Game folder**, escolha a pasta que tem o `FL_2027.exe`, mesmo que ela esteja dentro do prefixo do Proton ou do Wine.
+
+Verificado em 03/12/2026 (Ubuntu 24.04, Python 3.13, PySide6 6.12.1, PyInstaller 6.22.3): a janela abre, e o `--selftest-build` do próprio Mod Studio gera um mundo de teste, tanto pelo código quanto pelo executável. A instalação dos módulos e o Build em uma pasta real do FL27 ainda não foram testados no Linux.
+
+O executável do Windows não abre no Wine (`DLL load failed while importing QtCore`).
+
+## Construtor de ligas pela linha de comando
+
+O construtor de ligas também roda sem a janela, com Python 3.13 ou mais recente:
 
 ```bash
 pip install capstone Pillow

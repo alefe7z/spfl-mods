@@ -13,6 +13,6 @@ O projeto está em fase de diagnóstico. Ainda não há pacote instalável.
 
 [Diagnóstico dos pacotes do SPFL27](docs/diagnostico.md)
 
-[FL Mod Studio no repositório e receita da Allsvenskan](docs/mod-studio.md)
+[FL Mod Studio no repositório, versão para Linux e receita da Allsvenskan](docs/mod-studio.md)
 
 [Instruções para agentes de IA](AGENTS.md)
