@@ -313,6 +313,9 @@ class Kits(ServerPage):
         super().__init__(app)
         self.action("Import kits...", self.import_kits, tip="Kits for many clubs at once, from a folder of "
                                                            "kit-server club folders or kit pictures named after the clubs")
+        # spfl-mods: the kit editor's page, where a kit is drawn and installed for one club
+        self.action("Kit editor", lambda: app.open_page("KitEditor"),
+                    tip="Design a kit and install it for a club")
 
     def import_kits(self):
         v = self.view

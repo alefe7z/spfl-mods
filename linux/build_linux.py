@@ -65,7 +65,7 @@ def official_zip(path, v):
 def hidden_imports():
     sys.path.insert(0, TOOLS)
     import mszip                       # a lista HIDDEN do próprio projeto
-    out = list(mszip.HIDDEN)
+    out = list(mszip.HIDDEN) + list(mszip.KITEDITOR)
     for d, _dirs, files in os.walk(os.path.join(TOOLS, "modstudio")):
         for f in files:
             if f.endswith(".py"):
@@ -81,6 +81,7 @@ def freeze():
            "--add-data", os.path.join(TOOLS, "lang") + ":lang",
            "--add-data", os.path.join(TOOLS, "modstudio", "assets") + ":modstudio/assets",
            "--add-data", os.path.join(TOOLS, "modstudio", "lang") + ":modstudio/lang",
+           "--add-data", os.path.join(TOOLS, "kiteditor", "static") + ":kiteditor/static",
            "--hidden-import", "modstudio_main"]
     for h in hidden_imports():
         cmd += ["--hidden-import", h]

@@ -2,7 +2,7 @@ r"""python tools/test_my_world.py
 
 0.2.4 (mato 15.10., variant A): one section, My world, in place of Build and edit your world,
 Import your world and NewLife Database.
-  - the bar has five numbered items: Home, My world, Game content, Tools, Settings; Build, Import
+  - the bar has six numbered items: Home, My world, Game content, Tools, Settings, Kit editor (spfl-mods); Build, Import
     your world and NewLife Database still open (inside My world, with no tab lit);
   - My world shows a card for each world on disk: the one in the game green (IN THE GAME NOW)
     with Export / Rename / Delete, Delete refused for it; another world has Put in the game, and
@@ -90,8 +90,8 @@ def run():
 
     # ---- the bar
     texts = [b.text() for b in w.nav_group.buttons()]
-    ok("the bar: five numbered items, %s" % texts,
-       texts == ["1. Home", "2. My world", "3. Game content  ▾", "4. Tools  ▾", "5. Settings"])
+    ok("the bar: six numbered items (spfl-mods: 6. Kit editor), %s" % texts,
+       texts == ["1. Home", "2. My world", "3. Game content  ▾", "4. Tools  ▾", "5. Settings", "6. Kit editor"])
     ok("no Build and edit your world / Import your world / NewLife Database in the bar",
        not any(k in w.nav_buttons for k in ("Build", "Import", "NewLife")))
     # B82 (16.10.): Build is the first tab of My world; the others still open inside it with no tab lit

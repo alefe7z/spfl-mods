@@ -73,10 +73,12 @@ def page_groups():
     from modstudio.pages import overview, roots, modules, install, profiles, restore
     from modstudio.pages import content, stadiums, balls, kits, commentary, music, trophies
     from modstudio.pages import builder, players, packages, diagnostics, settings, newlife, leagues, cups
+    from modstudio.pages import kiteditor          # spfl-mods: the kit editor
     return [
         ("", [overview.Overview]),
         ("LEAGUE BUILDER", [leagues.Leagues, builder.NewClubs, players.Players, newlife.NewLife,
                             packages.Packages, builder.Build, cups.Cups]),
+        ("EDITORS", [kiteditor.KitEditor]),
         ("GAME CONTENT", [kits.Kits, stadiums.Stadiums, balls.Balls, commentary.Commentary,
                           music.Music, content.Servers, trophies.Trophies]),
         ("MANAGE", [install.Install, modules.Modules, roots.Roots, profiles.Profiles, restore.Restore,
@@ -99,6 +101,8 @@ NAV = [
     ("GAME CONTENT", True, [(n, None, [n]) for n in ("Balls", "Commentary", "Music", "Trophies", "Servers")]),
     ("TOOLS", True, [(n, None, [n]) for n in ("Modules", "Roots", "Profiles", "Restore", "Diagnostics")]),
     ("SETTINGS", False, [("Settings", None, ["Settings"])]),
+    # spfl-mods: the kit editor, last so the numbers of the sections the guides name stay
+    ("EDITORS", False, [("KitEditor", None, ["KitEditor"])]),
 ]
 TAB_TITLE = {"Build": "Build", "Packages": "League packages",
              "NewClubs": "Clubs"}

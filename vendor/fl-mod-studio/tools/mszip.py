@@ -34,6 +34,10 @@ HIDDEN = ["leaguebuilder", "bigjson", "lbplayers", "lbrating", "playeredit", "lb
           "siderroot", "cpkread", "countries", "flpaths", "caltab", "boundscan", "capstone", "py7zr", "regions", "rowkeep",
           "PIL.Image", "PIL.DdsImagePlugin"]
 
+# spfl-mods: the kit editor's modules
+KITEDITOR = ["kiteditor", "kiteditor.server", "kiteditor.modelos", "kiteditor.cpkfile", "kiteditor.fmdl",
+             "kiteditor.window", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineCore"]
+
 CSS = """
 :root{--ink:#1d2328;--muted:#5b6670;--line:#dfe3e6;--bg:#fbfbfa;--accent:#0f6b4f;--code:#eef1f0}
 @media (prefers-color-scheme:dark){:root{--ink:#e4e8ea;--muted:#9aa5ad;--line:#343c42;--bg:#16191b;--accent:#4fc59b;--code:#23292d}}
@@ -164,6 +168,17 @@ def stage():
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(src, dst)
     shutil.copytree(os.path.join(HERE, "lang"), os.path.join(STAGE, "lang"))
+    # spfl-mods: the kit editor (kiteditor/: its .py and the page in static/)
+    for d, subs, files in os.walk(os.path.join(HERE, "kiteditor")):
+        subs[:] = [s for s in subs if s not in ("__pycache__", "models")]
+        for f in files:
+            src = os.path.join(d, f)
+            dst = os.path.join(STAGE, os.path.relpath(src, HERE))
+            if f.endswith(".py"):
+                put(src, dst)
+            else:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
 
 
 def modstudio_modules():
@@ -187,8 +202,10 @@ def freeze():
            "--icon", os.path.join(STAGE, "modstudio", "assets", "app.ico"),
            "--add-data", os.path.join(STAGE, "lang") + sep + "lang",
            "--add-data", os.path.join(STAGE, "modstudio", "assets") + sep + os.path.join("modstudio", "assets"),
-           "--add-data", os.path.join(STAGE, "modstudio", "lang") + sep + os.path.join("modstudio", "lang")]
-    for h in HIDDEN + modstudio_modules():
+           "--add-data", os.path.join(STAGE, "modstudio", "lang") + sep + os.path.join("modstudio", "lang"),
+           # spfl-mods: the kit editor's page; its window (kiteditor.window) brings QtWebEngine in
+           "--add-data", os.path.join(STAGE, "kiteditor", "static") + sep + os.path.join("kiteditor", "static")]
+    for h in HIDDEN + modstudio_modules() + KITEDITOR:
         cmd += ["--hidden-import", h]
     cmd.append(os.path.join(STAGE, "modstudio_main.py"))
     r = subprocess.run(cmd, capture_output=True, text=True)

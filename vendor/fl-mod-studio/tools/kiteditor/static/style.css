@@ -142,3 +142,9 @@ body.has-base .panel.patterns, body.has-base #slots .slot:not([data-k^=socks]), 
   .panel, .panel.patterns, .panel:first-child { border: 0; }
   .stage { min-height: 70vh; }
 }
+
+/* dentro do FL Mod Studio: escolher o clube pelo nome */
+.wide-field{width:100%;box-sizing:border-box;margin-bottom:8px}
+.wide-field[hidden],#btnInstall[hidden]{display:none}
+#btnInstall + #btnKitServer{margin-top:8px}
+#btnKitServer.wide{width:100%}

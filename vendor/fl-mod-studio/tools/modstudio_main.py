@@ -37,6 +37,10 @@ if __name__ == "__main__":
     if "--splash" in sys.argv:
         from modstudio import splash
         sys.exit(splash.alone(sys.argv[sys.argv.index("--splash") + 1]))
+    # spfl-mods: the kit editor's window, a process of its own (kiteditor/window.py)
+    if "--kit-editor" in sys.argv:
+        from kiteditor import window
+        sys.exit(window.main(sys.argv[sys.argv.index("--kit-editor") + 1]))
     if "--selftest-build" in sys.argv:
         i = sys.argv.index("--selftest-build")
         selftest_build(sys.argv[i + 1], sys.argv[i + 2])

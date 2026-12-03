@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Editor de kits · spfl-mods</title>
+<title>Editor de uniformes · FL Mod Studio</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="dot"></span>Editor de kits <small>spfl-mods</small></div>
+  <div class="brand"><span class="dot"></span>Editor de uniformes <small id="brandSub">spfl-mods</small></div>
   <input id="kitName" class="kit-name" value="Meu clube · Titular" aria-label="Nome do uniforme" spellcheck="false">
   <div class="top-actions">
     <button id="btnRandom" class="ghost" title="Sortear desenho e cores">Sortear</button>
@@ -62,6 +62,8 @@
 
     <section class="card">
       <h2>Levar para o jogo</h2>
+      <input id="club" class="field wide-field" list="clubList" placeholder="Clube: digite o nome" aria-label="Clube" hidden>
+      <datalist id="clubList"></datalist>
       <div class="row">
         <input id="team" class="field" inputmode="numeric" placeholder="Id do clube" aria-label="Id do clube no jogo">
         <select id="variant" class="field" aria-label="Uniforme">
@@ -71,8 +73,9 @@
           <option value="g1">Goleiro (g1)</option>
         </select>
       </div>
+      <button id="btnInstall" class="primary wide" hidden>Instalar no jogo</button>
       <button id="btnKitServer" class="primary wide">Baixar para o Kit Server (.zip)</button>
-      <p class="hint">Pasta do clube com a textura em .ftex, números, nomes e config.txt. Extraia dentro da pasta de uniformes do Kit Server.</p>
+      <p class="hint" id="kitServerHint">Pasta do clube com a textura em .ftex, números, nomes e config.txt. Extraia dentro da pasta de uniformes do Kit Server.</p>
     </section>
   </aside>
 

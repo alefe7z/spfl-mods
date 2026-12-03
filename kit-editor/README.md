@@ -1,8 +1,34 @@
-# Editor de kits
+# Editor de uniformes
 
-Editor de uniformes do spfl-mods. Roda no navegador e funciona sem internet. A interface e a ilustração do uniforme são próprias deste repositório. Os desenhos e a textura vêm da biblioteca do FL Mod Studio (`vendor/fl-mod-studio/tools/kitpatterns.py` e `kitmaker.py`).
+Editor de uniformes do spfl-mods. Faz parte do FL Mod Studio deste repositório, como a seção **6. Kit editor** (Editor de uniformes), e também abre sozinho no navegador. Funciona sem internet. A interface e a ilustração do uniforme são próprias deste repositório. Os desenhos e a textura vêm da biblioteca do FL Mod Studio (`kitpatterns.py`, `kitmaker.py` e `kitpics.py`).
 
-## Como abrir
+O código fica em `vendor/fl-mod-studio/tools/kiteditor/`:
+
+| Arquivo | O que faz |
+| --- | --- |
+| `server.py` | Servidor local da interface: desenhos, textura, `.ftex`, Kit Server e instalação no jogo |
+| `static/` | A interface: `index.html`, `app.js`, `kit3d.js`, `style.css` e o three.js |
+| `window.py` | A janela do editor no Mod Studio (QtWebEngine), num processo próprio |
+| `modelos.py` | Extrai os modelos 3D do `dt35_g4.cpk` do jogo |
+| `cpkfile.py`, `fmdl.py` | Leitores mínimos de CPK e de `.fmdl` |
+
+A página do Mod Studio é `modstudio/pages/kiteditor.py`. As mudanças no Mod Studio estão em [`CHANGES-spfl-mods.md`](../vendor/fl-mod-studio/CHANGES-spfl-mods.md).
+
+## No FL Mod Studio
+
+1. Abra o Mod Studio pelo código (`python3 vendor/fl-mod-studio/tools/modstudio_main.py`) ou pelo executável gerado deste repositório.
+2. Escolha a pasta do FL27 em **5. Settings**, se ainda não escolheu.
+3. Abra **6. Kit editor** e clique em **Abrir o editor de uniformes**. O editor abre numa janela própria. A página **Kits** também tem um botão **Kit editor**.
+4. Na primeira vez, o Mod Studio lê sozinho os modelos 3D do `Data\dt35_g4.cpk` do jogo e guarda em `%APPDATA%\FL26ModStudio\kiteditor-models`. O botão **Ler modelos 3D do jogo** lê de novo.
+5. Em **Levar para o jogo**, digite o nome do clube e escolha na lista, escolha o uniforme (p1, p2, p3 ou g1) e clique em **Instalar no jogo**.
+
+**Instalar no jogo** grava o uniforme na biblioteca do Kit Server, em `SiderAddons\content\kit-server\Kit editor\<id> <clube>\`, acrescenta o uniforme ao `order.ini` (ou ao `gk_order.ini`, no caso do goleiro) e acrescenta ao `map.txt` uma linha do clube para essa pasta, com o comentário `spfl-mods kit editor`. Se o clube já usava outra pasta, ela é copiada antes, e os outros uniformes do clube continuam. A linha antiga fica no `map.txt`, desligada com `#`, e a pasta antiga não é apagada. Os números e nomes vêm de um uniforme da biblioteca, como no **Import kits** da página Kits. Se a biblioteca não tiver nenhum, o Mod Studio desenha os próprios.
+
+Para desfazer, na página **Kits** do Mod Studio, apague a linha marcada `spfl-mods kit editor`, religue a linha antiga do clube e clique em **Save**. Depois, apague a pasta `Kit editor\<id> <clube>`.
+
+A janela do editor roda num processo separado porque o PySide6 6.12 fecha o programa com uma falha de segmentação quando a visualização web do QtWebEngine fica dentro da janela principal do Mod Studio. O Mod Studio observa os eventos da janela com um filtro em Python, e foi esse filtro que causou a falha nos testes. Sem o QtWebEngine, o editor abre no navegador.
+
+## Sem o Mod Studio
 
 Requisitos: Python 3.11 ou mais recente e o Pillow.
 
@@ -14,36 +40,39 @@ pip install Pillow
 python3 kit-editor/server.py
 ```
 
-Abra http://127.0.0.1:8765 no navegador. O servidor só aceita conexões do próprio computador.
+Abra http://127.0.0.1:8765 no navegador. O servidor só aceita conexões do próprio computador. Sem o Mod Studio não há lista de clubes nem **Instalar no jogo**: o uniforme sai como zip para o Kit Server.
+
+Os modelos 3D do editor solto ficam em `kit-editor/models/`:
+
+```bash
+python3 kit-editor/tools/extrair_modelos.py "C:\caminho\do\FL27"
+```
 
 ## O que faz
 
 - 137 desenhos em 23 famílias: listras, listras horizontais, faixa diagonal, metades, chevron, xadrez, degradê e outros.
-- Quatro cores: corpo, secundária, detalhes e short. Sem uma cor de short escolhida, o editor usa a do desenho.
-- Gola redonda ou em V na ilustração.
-- Escudo, marca do fornecedor e patrocínio, enviados como imagem.
-- Vista de frente, de costas e da textura do jogo.
-- Exportação da textura de 2048 × 2048 em PNG, no mesmo mapa que o Mod Studio usa para o FL27.
+- Cores do corpo, secundária, detalhes, calção, meião e faixa do meião.
+- As 153 golas do jogo, na vista 3D e no `config.txt` exportado.
+- Escudo, marca do fornecedor e patrocínio, enviados como imagem PNG.
+- Importação de uma textura do jogo (`.ftex` ou `.png`) para pôr logos por cima.
+- Vistas de frente, costas, 3D e da textura do jogo.
+- Exportação da textura de 2048 × 2048 em PNG, da pasta do Kit Server em zip e, no Mod Studio, instalação direta no jogo.
 
-O trabalho fica salvo no navegador.
+O trabalho fica salvo no navegador ou na janela do editor.
 
 ## O que foi verificado
 
 - Sem logos, a textura exportada é idêntica, pixel a pixel, à do `kitmaker.draw` do Mod Studio.
-- O escudo vai para o peito e para o short nas posições do `kitmaker.paste_crest`, já usadas pelo Mod Studio no jogo.
-- As vistas de frente, costas e textura foram conferidas por captura de tela, sem erros no console.
+- O `.ftex` exportado tem o mesmo formato do jogo (FTEX 2.03, DXT5, 2048 × 2048), com um mipmap. Os uniformes do `dt34` têm 12 mipmaps.
+- `vendor/fl-mod-studio/tools/test_kit_editor.py`, 20 verificações. Ele abre o Mod Studio completo numa pasta de jogo falsa, liga o servidor pela página e instala uniformes p1, p2 e g1 de um clube com linha no `map.txt`, de um clube sem linha e de um clube que usava outra pasta. Também confere o `order.ini`, o `gk_order.ini`, o `config.txt`, o `map.txt` (linha nova e linha antiga desligada) e o zip.
+- A janela do editor, aberta pela página do Mod Studio, foi conferida por captura de tela, com o Xvfb no Linux.
 
 ## Ainda não verificado no jogo
 
-- A posição do patrocínio (centro em 1024, 1330) e da marca (espelho do escudo, em 870, 1180) na textura.
-- A gola em V aparece só na ilustração. No jogo, a gola depende do modelo escolhido no Kit Server, não da textura.
-- Meião, número e nome não estão na textura do uniforme. No jogo, eles vêm de outros arquivos.
-
-## Próximos passos
-
-1. Exportar em `.ftex`, o formato de textura do jogo.
-2. Gerar a pasta do Kit Server com o `kitpics.py` do Mod Studio.
-3. Visualização em 3D.
+- Nenhum uniforme exportado ou instalado foi testado no FL27.
+- A gola em V aparece só nas vistas planas. No jogo, a gola depende do número `Collar=` do `config.txt`.
+- A faixa do meião é só da prévia.
+- A janela do editor e o QtWebEngine não foram testados no Windows nem no executável.
 
 ## Posições dos logos
 
@@ -57,7 +86,7 @@ O escudo, a marca do fornecedor e o patrocínio ficam onde o FL27 costuma coloc�
 | Escudo no calção (perna esquerda) | (131, 1648) | 62, deitado |
 | Marca no calção (perna direita) | (1929, 1659) | 62, deitada |
 
-As constantes estão no início de `server.py`. O escudo do kitmaker do Mod Studio fica em (1178, 1180), 40 px mais para fora e mais para baixo. O editor usa as posições medidas.
+As constantes estão no início de `kiteditor/server.py`. O escudo do kitmaker do Mod Studio fica em (1178, 1180), 40 px mais para fora e mais para baixo. O editor usa as posições medidas.
 
 ## Textura base
 
@@ -65,22 +94,16 @@ As constantes estão no início de `server.py`. O escudo do kitmaker do Mod Stud
 
 ## Levar para o jogo
 
-**Baixar para o Kit Server (.zip)** gera a pasta do clube no formato do Kit Server, usando o id do clube no jogo e o uniforme escolhido (p1, p2, p3 ou g1): `<id>/<uniforme>/u<id><uniforme>.ftex`, números e nomes próprios do Mod Studio (`_back`, `_leg`, `_name`), `config.txt` e `order.ini`. O pacote é montado com o `kitpics.make_kit` do Mod Studio. Para usar, extraia a pasta do clube dentro da pasta de uniformes do Kit Server.
+**Instalar no jogo**, no Mod Studio, está descrito acima. **Baixar para o Kit Server (.zip)** gera a pasta do clube no formato do Kit Server, usando o id do clube no jogo e o uniforme escolhido (p1, p2, p3 ou g1): `<id>/<uniforme>/u<id><uniforme>.ftex`, números e nomes próprios do Mod Studio (`_back`, `_leg`, `_name`), `config.txt` e `order.ini`. O pacote é montado com o `kitpics.make_kit` do Mod Studio. Para usar, extraia a pasta do clube dentro da pasta de uniformes do Kit Server.
 
 Verificado: o `.ftex` gerado volta a ser lido como imagem de 2048 × 2048 com as cores certas. Ainda não foi testado no jogo.
 
 ## Vista 3D
 
-O botão **3D (prévia)** mostra a textura aplicada ao modelo de uniforme do próprio FL27: camisa (`shirt_out`), mangas curtas (`sleeve_short_001`), gola redonda (`collar_001`) e calção (`cloth/pants_001`). Esses modelos vêm do `dt35_g4.cpk` da pasta `Data` do jogo. São arquivos do jogo e não estão no repositório. Cada pessoa extrai do próprio FL27:
+O botão **3D (prévia)** mostra a textura aplicada ao modelo de uniforme do próprio FL27: camisa (`shirt_out`), mangas curtas (`sleeve_short_001`), gola (`collar_NNN`) e calção (`cloth/pants_001`). Esses modelos vêm do `dt35_g4.cpk` da pasta `Data` do jogo. São arquivos do jogo e não estão no repositório. O Mod Studio extrai sozinho, e o editor solto usa o `extrair_modelos.py`. Sem eles, a vista 3D usa uma malha aproximada gerada em `static/kit3d.js`.
 
-```bash
-python3 kit-editor/tools/extrair_modelos.py "C:\caminho\do\FL27\Data"
-```
-
-O script grava `kit-editor/static/models/uniforme.json` e as 153 golas do jogo em `static/models/golas/` (`collar_001` a `collar_138` e `collar_901` a `collar_915`). O `.gitignore` mantém essa pasta fora do Git. Sem esse arquivo, a vista 3D usa uma malha aproximada gerada em `static/kit3d.js`.
-
-- `tools/cpk.py` lê o índice do CPK e extrai os arquivos.
-- `tools/fmdl.py` lê posições, normais, coordenadas de textura e triângulos dos `.fmdl`. Foi escrito a partir da estrutura observada nos arquivos do jogo.
+- `cpkfile.py` lê o índice do CPK e extrai os arquivos.
+- `fmdl.py` lê posições, normais, coordenadas de textura e triângulos dos `.fmdl`. Foi escrito a partir da estrutura observada nos arquivos do jogo.
 - A cena usa three.js 0.187.0 (licença MIT, em `static/vendor/three/`).
 
 Verificado com texturas reais do jogo e com kits do editor: frente, costas, mangas, gola e calção caem no lugar. A escolha "Em V" muda só as vistas planas. No 3D vale a gola do jogo escolhida no cartão **Gola**.

@@ -48,12 +48,42 @@ const DEFAULT = {
   body: "#ffffff", second: "#0031a4", trim: "#0031a4", shorts: null,
   collar: "crew", view: "front", family: "all", slot: "body",
   logos: { crest: null, brand: null, sponsor: null },
-  base: null, baseName: "", team: "", variant: "p1", socks: null, socksTop: null, collarModel: 1,
+  base: null, baseName: "", team: "", teamName: "", variant: "p1", socks: null, socksTop: null, collarModel: 1,
 };
 
 let S = load();
 let LIB = { patterns: [], palette: [] };
 let BY = {};
+let CLUBS = [];          // [[id, nome], ...] do jogo e do mundo, dentro do FL Mod Studio
+
+// dentro do FL Mod Studio: lista de clubes e "Instalar no jogo" (GET /api/suite)
+async function suite() {
+  let info;
+  try { info = await (await fetch("/api/suite")).json(); } catch { return; }
+  if (!info.suite) return;
+  document.body.classList.add("in-suite");
+  $("#brandSub").textContent = info.world ? `FL Mod Studio · ${info.world}` : "FL Mod Studio";
+  if (info.install) {
+    $("#btnInstall").hidden = false;
+    $("#btnKitServer").classList.remove("primary");
+    $("#btnKitServer").classList.add("ghost");
+    $("#kitServerHint").textContent = "Instalar no jogo grava o uniforme na biblioteca do Kit Server e a linha do clube no map.txt. O zip é a mesma pasta, para guardar ou compartilhar.";
+  }
+  try { CLUBS = await (await fetch("/api/clubs")).json(); } catch { CLUBS = []; }
+  if (CLUBS.length) {
+    const dl = $("#clubList");
+    const frag = document.createDocumentFragment();
+    for (const [id, name] of CLUBS) {
+      const o = document.createElement("option");
+      o.value = `${name} (${id})`;
+      frag.appendChild(o);
+    }
+    dl.replaceChildren(frag);
+    $("#club").hidden = false;
+    const c = CLUBS.find((x) => String(x[0]) === String(S.team));
+    if (c) { $("#club").value = `${c[1]} (${c[0]})`; S.teamName = c[1]; }
+  }
+}
 const $ = (s) => document.querySelector(s);
 
 function load() {
@@ -310,12 +340,12 @@ function randomKit() {
   render();
 }
 
-function toast(msg) {
+function toast(msg, ms = 3500) {
   const t = document.createElement("div");
   t.className = "toast";
   t.textContent = msg;
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 3500);
+  setTimeout(() => t.remove(), ms);
 }
 
 function readFile(file) {
@@ -408,8 +438,43 @@ function wire() {
 
   $("#team").value = S.team || "";
   $("#variant").value = S.variant || "p1";
-  $("#team").addEventListener("input", (e) => { S.team = e.target.value.replace(/\D+/g, ""); e.target.value = S.team; save(); });
+  $("#team").addEventListener("input", (e) => {
+    S.team = e.target.value.replace(/\D+/g, ""); e.target.value = S.team;
+    const c = CLUBS.find((x) => String(x[0]) === S.team);
+    S.teamName = c ? c[1] : "";
+    $("#club").value = c ? `${c[1]} (${c[0]})` : "";
+    save();
+  });
   $("#variant").addEventListener("change", (e) => { S.variant = e.target.value; save(); });
+  $("#club").addEventListener("change", (e) => {
+    const v = e.target.value.trim();
+    const hit = CLUBS.find((c) => `${c[1]} (${c[0]})` === v) || CLUBS.find((c) => c[1].toLowerCase() === v.toLowerCase())
+      || (/^\d+$/.test(v) ? CLUBS.find((c) => String(c[0]) === v) || [Number(v), ""] : null);
+    if (!hit) { toast("Clube não encontrado. Escolha um da lista ou digite o id."); return; }
+    S.team = String(hit[0]); S.teamName = hit[1];
+    $("#team").value = S.team;
+    e.target.value = hit[1] ? `${hit[1]} (${hit[0]})` : S.team;
+    save();
+  });
+  $("#btnInstall").addEventListener("click", async (e) => {
+    if (!S.team) { toast("Escolha o clube."); $("#club").focus(); return; }
+    const b = e.target;
+    b.disabled = true;
+    b.textContent = "Instalando…";
+    try {
+      const r = await fetch("/api/install", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...texBody(), team: S.team, var: S.variant, collar: S.collarModel,
+          shortsColor: roles().shorts, socksColor: roles().socks, name: S.teamName || "" }),
+      });
+      if (!r.ok) throw new Error(await r.text());
+      const out = await r.json();
+      toast(out.msg, out.ok ? 7000 : 9000);
+    } catch (err) { toast("Não consegui instalar: " + err.message); }
+    b.disabled = false;
+    b.textContent = "Instalar no jogo";
+  });
+
   $("#btnKitServer").addEventListener("click", async (e) => {
     if (!S.team) { toast("Informe o id do clube no jogo."); $("#team").focus(); return; }
     const b = e.target;
@@ -457,4 +522,5 @@ function wire() {
   renderFamilies();
   renderGrid();
   render();
+  suite();
 })();

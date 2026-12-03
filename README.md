@@ -15,6 +15,6 @@ O projeto está em fase de diagnóstico. Ainda não há pacote instalável.
 
 [FL Mod Studio no repositório, versão para Linux e receita da Allsvenskan](docs/mod-studio.md)
 
-[Editor de kits](kit-editor/README.md)
+[Editor de uniformes, dentro do FL Mod Studio](kit-editor/README.md)
 
 [Instruções para agentes de IA](AGENTS.md)
