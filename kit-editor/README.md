@@ -57,22 +57,23 @@ python3 kit-editor/tools/extrair_modelos.py "C:\caminho\do\FL27"
 - Importação de uma textura do jogo (`.ftex` ou `.png`) para pôr logos por cima.
 - Vista **Frente e costas**: uma folha em vetor (`static/sheet.js`) com a camisa de frente e de costas, o calção de frente e de costas, os meiões e o escudo, com nome e número de prévia. O contorno vem do desenho base do usuário, `static/base2d.svg` (vetor feito no CorelDRAW), lido pela página ao abrir; as costas saem do mesmo desenho.
 
-  Para trocar o desenho, substitua `static/base2d.svg` por outro com os caminhos (`<path>`) na mesma ordem:
+  O arquivo traz as costas à esquerda e a frente à direita, cada lado com camisa, calção e meiões; a frente é a cópia das costas deslocada para a direita. Os textos do arquivo ("Costas", "Frente") viram os títulos das vistas. Para trocar o desenho, substitua `static/base2d.svg` por outro com os caminhos (`<path>`) na mesma ordem (F = frente, C = costas):
 
   | # | Parte |
   |---|---|
-  | 0, 1 | boca da manga esquerda e direita |
-  | 2 | camisa com as mangas (uma peça) |
-  | 3 | barra de trás |
-  | 4 | gola |
-  | 5 | linha de cima da nuca (caminho aberto) |
-  | 6 | calção |
-  | 7, 8 | aberturas das pernas |
-  | 9 | cós de trás |
-  | 10, 11 | meião esquerdo: faixa e perna |
-  | 12, 13 | meião direito: faixa e perna |
+  | 0 F, 1 C | avesso da barra de trás |
+  | 2 C | camisa das costas, com as mangas |
+  | 3 F | avesso da nuca visto pelo decote; a borda de cima dele vira a gola das costas |
+  | 4 F | gola |
+  | 5 F | camisa da frente, com as mangas |
+  | 6 F, 7 C | calção |
+  | 8 F, 9 C / 10 F, 11 C | boca da manga esquerda / direita |
+  | 12 F, 13 C / 14 F, 15 C | boca da perna esquerda / direita |
+  | 16 F, 17 C | cós de trás |
+  | 18 F, 19 C / 20 F, 21 C | meião esquerdo: perna / faixa |
+  | 22 F, 23 C / 24 F, 25 C | meião direito: faixa / perna |
 
-  As posições de logos, costura das mangas e punhos em `sheet.js` estão nas unidades desse desenho (viewBox `0 0 17283 20474`); um desenho com outras proporções pede ajuste dessas constantes.
+  As posições de logos, costura das mangas e punhos em `sheet.js` estão nas unidades das costas desse desenho (viewBox `0 0 47240 22495`); um desenho com outras proporções pede ajuste dessas constantes.
 - Vistas **3D** (o modelo do jogo, que gira) e **Textura do jogo**.
 - Exportação da textura de 2048 × 2048 em PNG, da pasta do Kit Server em zip e, no Mod Studio, instalação direta no jogo.
 

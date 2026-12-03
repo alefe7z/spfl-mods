@@ -150,7 +150,7 @@ body.has-base .panel.patterns, body.has-base #slots .slot:not([data-k^=socks]), 
 #btnKitServer.wide{width:100%}
 
 /* a folha do uniforme (sheet.js, sobre o base2d.svg em unidades do CorelDRAW) */
-.canvas svg.sheet { width: min(100%, 1120px); filter: drop-shadow(0 14px 28px rgba(0,0,0,.35)); }
+.canvas svg.sheet { width: min(100%, 1400px); filter: drop-shadow(0 14px 28px rgba(0,0,0,.35)); }
 svg.sheet .ol { stroke: #201e1e; stroke-width: 60; stroke-linecap: round; stroke-linejoin: round; }
 svg.sheet path.ol:not([fill]) { fill: none; }
 svg.sheet text { font-family: "Arial Narrow", "Roboto Condensed", "Helvetica Neue", Arial, sans-serif; font-weight: 800; text-anchor: middle; }
@@ -159,5 +159,6 @@ svg.sheet .pname { font-size: 950px; letter-spacing: 60px; }
 svg.sheet .snum { font-size: 1100px; }
 svg.sheet .stitle { font-size: 820px; fill: #1d2328; text-anchor: start; font-family: inherit; }
 svg.sheet .ssub { font-size: 440px; font-weight: 500; fill: #66717b; text-anchor: start; font-family: inherit; }
+svg.sheet .slabel { font-size: 846px; font-weight: 700; fill: #373435; text-anchor: start; font-family: inherit; }
 svg.sheet .smark { font-size: 340px; font-weight: 500; fill: #9aa3ab; text-anchor: end; font-family: inherit; }
 .num-field{max-width:70px;text-align:center}
