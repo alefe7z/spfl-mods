@@ -8,7 +8,8 @@ Este repositório acompanha mods para SP Football Life 2027 (SPFL27). Leia o [RE
 2. Trabalhe em uma cópia. Cruze o índice dos CPKs e o `spFileList.bin` com as raízes LiveCPK do `sider.ini` e os arquivos observados no `sider.log`. Confirme qual versão de cada tabela ou asset o jogo usa antes de editar.
 3. Preserve os caminhos internos, a capitalização e os IDs existentes. Confirme novos IDs, formatos e referências no banco ou na documentação da ferramenta. Para kits, faces, estádios, placares e afins, confira o mapa do módulo correspondente e use uma amostra funcional para validar os assets.
 4. Prefira um pacote reversível via Sider e LiveCPK quando o formato permitir. Preserve a ordem, os comentários e as chaves repetidas como `cpk.root` e `lua.module` ao editar o `sider.ini`. Faça backup antes de alterar a configuração ou os saves da instalação de teste.
-5. Mantenha no GitHub a documentação e os scripts próprios. Guarde CPKs, executáveis, saves, logs brutos e outros arquivos da instalação fora do controle de versão. Revise os arquivos preparados para commit antes de publicar.
+5. Gere executáveis do FL Mod Studio, para Windows ou Linux, somente quando o usuário pedir.
+6. Mantenha no GitHub a documentação e os scripts próprios. Guarde CPKs, executáveis, saves, logs brutos e outros arquivos da instalação fora do controle de versão. Revise os arquivos preparados para commit antes de publicar.
 
 ## Retomar a Allsvenskan
 
