@@ -42,6 +42,31 @@
       </div>
       <p class="hint">PNG com fundo transparente fica melhor.</p>
     </section>
+
+    <section class="card">
+      <h2>Textura base</h2>
+      <label class="ghost file-btn">Importar textura (.ftex ou .png)<input type="file" id="baseFile" accept=".ftex,.png,image/png"></label>
+      <div id="baseInfo" class="base-info" hidden>
+        <span id="baseName"></span>
+        <button id="btnBaseOff" class="link">Voltar ao desenho</button>
+      </div>
+      <p class="hint">Abra um uniforme do seu jogo (u&lt;id&gt;p1.ftex do Kit Server ou extraído do FL27) para ver em 3D e pôr logos por cima.</p>
+    </section>
+
+    <section class="card">
+      <h2>Levar para o jogo</h2>
+      <div class="row">
+        <input id="team" class="field" inputmode="numeric" placeholder="Id do clube" aria-label="Id do clube no jogo">
+        <select id="variant" class="field" aria-label="Uniforme">
+          <option value="p1">Titular (p1)</option>
+          <option value="p2">Reserva (p2)</option>
+          <option value="p3">Terceiro (p3)</option>
+          <option value="g1">Goleiro (g1)</option>
+        </select>
+      </div>
+      <button id="btnKitServer" class="primary wide">Baixar para o Kit Server (.zip)</button>
+      <p class="hint">Pasta do clube com a textura em .ftex, números, nomes e config.txt. Extraia dentro da pasta de uniformes do Kit Server.</p>
+    </section>
   </aside>
 
   <section class="stage">

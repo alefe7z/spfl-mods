@@ -259,13 +259,16 @@ function leg(sign) {
   // sign +1: perna esquerda (x > 0), caixa da esquerda (a do escudo, cós em x = 656)
   const y0 = 1690 - 1264, seam = 93.75;
   return tube({
-    start: new THREE.Vector3(sign * 0.098, -0.03, 0.0),
-    dir: new THREE.Vector3(sign * 0.12, -1, 0),
+    // as duas pernas começam dentro da camisa e se cruzam no meio até o gancho: sem peça de
+    // cintura, a frente do calção fica contínua
+    start: new THREE.Vector3(sign * 0.088, 0.03, 0.0),
+    dir: new THREE.Vector3(sign * 0.1, -1, 0),
     side: new THREE.Vector3(sign, 0, 0),
-    len: 0.27,
+    len: 0.33,
     radius: (s, a) => {
-      const flare = lerp(0.098, 0.112, smooth(0, 1, s));
-      return [flare * (1 + 0.03 * Math.sin(a * 5) * smooth(0.5, 1, s)), lerp(0.122, 0.118, s)];
+      // dentro da camisa no alto (largura 0.205, fundo 0.128 na barra), mais largo embaixo
+      const w = s < 0.3 ? lerp(0.106, 0.1, smooth(0, 0.3, s)) : lerp(0.1, 0.114, smooth(0.3, 1, s));
+      return [w * (1 + 0.03 * Math.sin(a * 5) * smooth(0.6, 1, s)), lerp(0.116, 0.12, smooth(0, 0.3, s))];
     },
     seamAt: sign > 0 ? 90 + seam : 90 - seam,
     uvOf: (s, f) => {
@@ -274,23 +277,6 @@ function leg(sign) {
       return uv(sign > 0 ? x : TEX - x, 1264 + f * 576);
     },
   });
-}
-
-function pelvis() {
-  const n = 96, m = 14, grid = [];
-  for (let i = 0; i < n; i++) {
-    const th = (360 * i / n) * D2R, col = [];
-    for (let j = 0; j <= m; j++) {
-      const y = lerp(0.05, -0.105, j / m), t = j / m;
-      const [x, z] = superellipse(lerp(0.186, 0.198, t), lerp(0.116, 0.124, t), th, 2.4);
-      col.push(new THREE.Vector3(x, y, z));
-    }
-    grid.push(col);
-  }
-  let normals = gridNormals(grid, true);
-  const flip = !outward(grid, normals);
-  const cols = [...Array(n + 1).keys()].map((k) => k % n);
-  return sheet(grid, normals, cols, (i, j) => uv(560 + 60 * (j / m), 1300 + 500 * ((i % n) / n)), flip);
 }
 
 // ---- material: tecido ---------------------------------------------------------------------
@@ -421,7 +407,6 @@ export class Kit3D {
     add(collarBand(t.ring));
     add(sleeve(1));
     add(sleeve(-1));
-    add(pelvis());
     add(leg(1));
     add(leg(-1));
   }

@@ -84,6 +84,16 @@ button { font: inherit; color: inherit; cursor: pointer; }
   background: rgba(0,0,0,.55); line-height: 20px; padding: 0;
 }
 .logo-slot.has .x { display: block; }
+.file-btn { display: block; text-align: center; cursor: pointer; }
+.file-btn input { display: none; }
+.base-info[hidden] { display: none; }
+.base-info { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 12px; }
+.base-info .link { margin: 0; }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+.field { background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; color: var(--ink); font: inherit; padding: 8px 10px; min-width: 0; }
+.field:focus { outline: none; border-color: var(--accent); }
+.primary.wide { width: 100%; }
+body.has-base .panel.patterns, body.has-base #slots, body.has-base #palette, body.has-base #btnSwap { opacity: .45; pointer-events: none; }
 .hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
 
 .stage {

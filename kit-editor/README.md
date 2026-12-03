@@ -45,10 +45,32 @@ O trabalho fica salvo no navegador.
 2. Gerar a pasta do Kit Server com o `kitpics.py` do Mod Studio.
 3. Visualização em 3D.
 
+## Posições dos logos
+
+O escudo, a marca do fornecedor e o patrocínio ficam onde o FL27 costuma colocá-los. As posições foram medidas em 71 uniformes de cor lisa do `dt34.cpk` da instalação do usuário (03/12/2026). Para cada uniforme foi marcado onde a textura difere da cor do corpo, e a média dessas marcas mostra cada logo:
+
+| Logo | Centro na textura | Tamanho máximo |
+| --- | --- | --- |
+| Escudo (peito esquerdo) | (1147, 1145) | 100 |
+| Marca (peito direito) | (902, 1150) | 80 |
+| Patrocínio | (1027, 1282) | 380 × 140 |
+| Escudo no calção (perna esquerda) | (131, 1648) | 62, deitado |
+| Marca no calção (perna direita) | (1929, 1659) | 62, deitada |
+
+As constantes estão no início de `server.py`. O escudo do kitmaker do Mod Studio fica em (1178, 1180), 40 px mais para fora e mais para baixo. O editor usa as posições medidas.
+
+## Textura base
+
+**Importar textura (.ftex ou .png)** abre um uniforme do jogo, como o `u<id>p1.ftex` de uma pasta do Kit Server ou extraído do FL27. A textura aparece em 3D e na vista da textura, e os logos podem ser colocados por cima. Enquanto houver uma textura base, as cores e os desenhos ficam desativados. **Voltar ao desenho** retorna ao modo normal. O `.ftex` é lido no servidor com o `kitpics.ftex_image` do Mod Studio.
+
+## Levar para o jogo
+
+**Baixar para o Kit Server (.zip)** gera a pasta do clube no formato do Kit Server, usando o id do clube no jogo e o uniforme escolhido (p1, p2, p3 ou g1): `<id>/<uniforme>/u<id><uniforme>.ftex`, números e nomes próprios do Mod Studio (`_back`, `_leg`, `_name`), `config.txt` e `order.ini`. O pacote é montado com o `kitpics.make_kit` do Mod Studio. Para usar, extraia a pasta do clube dentro da pasta de uniformes do Kit Server.
+
+Verificado: o `.ftex` gerado volta a ser lido como imagem de 2048 × 2048 com as cores certas. Ainda não foi testado no jogo.
+
 ## Vista 3D (prévia)
 
-O botão **3D (prévia)** mostra a textura do jogo aplicada a uma malha de camisa e calção gerada em
-`static/kit3d.js`, com three.js 0.187.0 (licença MIT, em `static/vendor/three/`). A integração
-funciona: girar, aproximar, iluminação, tecido e textura atualizada a cada mudança. A malha é
-provisória e ainda não tem aparência realista. O próximo passo é trocá-la pelo modelo de uniforme
-extraído da instalação do FL27 do usuário. Esse modelo é arquivo do jogo e fica fora do repositório.
+O botão **3D (prévia)** mostra a textura aplicada a uma malha de camisa e calção gerada em `static/kit3d.js`, com three.js 0.187.0 (licença MIT, em `static/vendor/three/`). Dá para girar, aproximar, e a textura é atualizada a cada mudança.
+
+O mapa da malha foi conferido com texturas reais do FL27: escudo, patrocínio, costas, mangas, gola e calção caem no lugar. A silhueta ainda é uma aproximação. O modelo `.fmdl` do jogo não está no `dt34.cpk` e fica em outro CPK da pasta `Data`. As texturas e os modelos do jogo ficam fora do repositório.

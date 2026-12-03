@@ -24,10 +24,12 @@ SHAPE.cuffL = mirror(SHAPE.cuffR);
 
 // onde o desenho do corpo e os logos ficam na ilustração (seguem o mapa da textura do kitmaker)
 const PANEL_BOX = { x: 129, y: 72, w: 262, h: 310 };
+// os logos nas vistas planas, convertidos das posições da textura (server.py, medidas em
+// uniformes do FL27): x = 129 + (tx - 640) * 262 / 768, y = 72 + (ty - 905) * 310 / 900
 const LOGO_BOX = {
-  crest: { x: 296, y: 152, w: 34, h: 36 },
-  brand: { x: 194, y: 156, w: 26, h: 26 },
-  sponsor: { x: 192, y: 200, w: 136, h: 48 },
+  crest: { x: 285, y: 138, w: 34, h: 34 },
+  brand: { x: 205, y: 143, w: 27, h: 27 },
+  sponsor: { x: 196, y: 178, w: 130, h: 48 },
   shorts: { x: 306, y: 484, w: 20, h: 20 },
 };
 
@@ -44,6 +46,7 @@ const DEFAULT = {
   body: "#ffffff", second: "#0031a4", trim: "#0031a4", shorts: null,
   collar: "crew", view: "front", family: "all", slot: "body",
   logos: { crest: null, brand: null, sponsor: null },
+  base: null, baseName: "", team: "", variant: "p1",
 };
 
 let S = load();
@@ -60,7 +63,11 @@ function load() {
 }
 function save() {
   try { localStorage.setItem("spfl-kit", JSON.stringify(S)); }
-  catch (e) { localStorage.setItem("spfl-kit", JSON.stringify({ ...S, logos: {} })); }
+  catch (e) {
+    // a textura importada e os logos podem passar do limite do navegador: guarda sem eles
+    try { localStorage.setItem("spfl-kit", JSON.stringify({ ...S, base: null, baseName: "" })); }
+    catch (e2) { localStorage.setItem("spfl-kit", JSON.stringify({ ...S, base: null, baseName: "", logos: {} })); }
+  }
 }
 
 // ---- cores ----------------------------------------------------------------------------------
@@ -153,10 +160,11 @@ function drawKit() {
 }
 
 let texUrl = null, texTimer = null, texSeq = 0;
+const texBody = () => ({ kit: kitWords(), crest: S.logos.crest, sponsor: S.logos.sponsor, brand: S.logos.brand, base: S.base });
 async function texture() {
   const r = await fetch("/api/texture.png", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ kit: kitWords(), crest: S.logos.crest, sponsor: S.logos.sponsor, brand: S.logos.brand }),
+    body: JSON.stringify(texBody()),
   });
   if (!r.ok) throw new Error(await r.text());
   return r.blob();
@@ -196,7 +204,13 @@ function draw3D() {
 }
 
 function render() {
+  // com uma textura importada não há desenho para as vistas planas: mostra em 3D
+  if (S.base && (S.view === "front" || S.view === "back")) S.view = "3d";
   if (S.view === "texture") drawTexture(); else if (S.view === "3d") draw3D(); else drawKit();
+  document.querySelectorAll('#views [data-v="front"], #views [data-v="back"]').forEach((b) => { b.hidden = !!S.base; });
+  $("#baseInfo").hidden = !S.base;
+  $("#baseName").textContent = S.baseName || "textura importada";
+  document.body.classList.toggle("has-base", !!S.base);
   const p = BY[S.pattern];
   const n = p ? LIB.patterns.filter((q) => q.family === p.family) : [];
   $("#meta").textContent = p ? `${p.family_name} · modelo ${n.indexOf(p) + 1} de ${n.length}` : "";
@@ -342,6 +356,50 @@ function wire() {
       S.logos[el.dataset.slot] = null;
       render();
     });
+  });
+
+  $("#baseFile").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      let url;
+      if (/\.ftex$/i.test(f.name)) {
+        const r = await fetch("/api/ftex.png", { method: "POST", body: f });
+        if (!r.ok) throw new Error("não consegui ler esse .ftex");
+        url = await readFile(await r.blob());
+      } else {
+        url = await readFile(f);
+      }
+      S.base = url;
+      S.baseName = f.name;
+      if (S.view !== "texture") { if (k3d) { k3d.dispose(); k3d = null; } $("#canvas").innerHTML = ""; S.view = "3d"; }
+      render();
+    } catch (err) { toast("Não consegui abrir a textura: " + err.message); }
+  });
+  $("#btnBaseOff").addEventListener("click", () => { S.base = null; S.baseName = ""; render(); });
+
+  $("#team").value = S.team || "";
+  $("#variant").value = S.variant || "p1";
+  $("#team").addEventListener("input", (e) => { S.team = e.target.value.replace(/\D+/g, ""); e.target.value = S.team; save(); });
+  $("#variant").addEventListener("change", (e) => { S.variant = e.target.value; save(); });
+  $("#btnKitServer").addEventListener("click", async (e) => {
+    if (!S.team) { toast("Informe o id do clube no jogo."); $("#team").focus(); return; }
+    const b = e.target;
+    b.disabled = true;
+    try {
+      const r = await fetch("/api/kitserver.zip", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...texBody(), team: S.team, var: S.variant }),
+      });
+      if (!r.ok) throw new Error(await r.text());
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(await r.blob());
+      a.download = `kitserver-${S.team}-${S.variant}.zip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (err) { toast("Não consegui gerar o pacote: " + err.message); }
+    b.disabled = false;
   });
 
   $("#btnRandom").addEventListener("click", randomKit);

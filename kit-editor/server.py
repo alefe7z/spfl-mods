@@ -11,8 +11,12 @@ Rotas:
   GET  /api/patterns                lista de desenhos: nome, família, descrição e qual cor
                                     usam mangas, short, gola e punhos
   GET  /api/panel.png?kit=..&w=..   o corpo da camisa visto de frente (ou &view=back)
-  POST /api/texture.png             {"kit", "crest", "sponsor", "brand"} -> textura 2048 x 2048
-                                    em PNG; os logos são imagens em data URL (opcionais)
+  POST /api/texture.png             {"kit", "crest", "sponsor", "brand", "base"} -> textura
+                                    2048 x 2048 em PNG; os logos são imagens em data URL
+                                    (opcionais); "base", uma textura importada no lugar do desenho
+  POST /api/ftex.png                o corpo é um .ftex de uniforme -> a mesma imagem em PNG
+  POST /api/kitserver.zip           {"kit", logos, "base", "team", "var"} -> zip com a pasta do
+                                    Kit Server do clube (u<team><var>.ftex, números, config.txt)
 """
 import base64
 import functools
@@ -20,7 +24,11 @@ import io
 import json
 import os
 import re
+import struct
 import sys
+import tempfile
+import zipfile
+import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -31,18 +39,21 @@ sys.path.insert(0, os.path.abspath(TOOLS))
 from PIL import Image  # noqa: E402
 
 import kitmaker  # noqa: E402
+import kitpics  # noqa: E402
 import kitpatterns as K  # noqa: E402
 
 STATIC = os.path.join(HERE, "static")
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
-# o patrocínio no peito, abaixo do escudo, na textura (centro e largura máxima, em pixels).
-# A posição segue o mapa do kitmaker (ombros na linha 905, escudo em 1180, barra em 1805).
-SPONSOR_CENTER = (K.CX, 1330)
-SPONSOR_BOX = (430, 150)
-# a marca do fornecedor no outro lado do peito, espelhando o escudo do kitmaker
-BRAND_CENTER = (2 * K.CX - kitmaker.CHEST[0], kitmaker.CHEST[1])
-BRAND_SIZE = 84
+# Onde os logos ficam na textura, em pixels: centro e maior lado. Medido em 71 uniformes de
+# cor lisa do próprio FL27 (dt34.cpk do usuário, 03/12/2026): a média de onde cada uniforme
+# difere da cor do corpo marca o escudo, a marca do fornecedor e o patrocínio.
+CREST_AT, CREST_SIZE = (1147, 1145), 100           # peito esquerdo de quem veste
+BRAND_AT, BRAND_SIZE = (902, 1150), 80             # peito direito
+SPONSOR_AT, SPONSOR_BOX = (1027, 1282), (380, 140)  # no meio do peito, abaixo dos dois
+# no calção: escudo na perna esquerda, marca na direita; o cós fica para o lado do corpo, então
+# o logo vai deitado com o topo apontando para o cós
+SHORTS_CREST_AT, SHORTS_BRAND_AT, SHORTS_SIZE = (131, 1648), (1929, 1659), 62
 
 FAMILY_NAMES = {
     "plain": "Liso", "stripes": "Listras", "pinstripes": "Listras finas", "centre": "Faixa central",
@@ -106,20 +117,75 @@ def paste_fit(img, logo, center, box):
     img.paste(lg, (center[0] - lg.width // 2, center[1] - lg.height // 2), lg)
 
 
-def texture_png(kit, crest=None, sponsor=None, brand=None):
-    img = kitmaker.draw(kit)
+def fit(logo, w, h):
+    lg = trimmed(logo)
+    k = min(w / lg.width, h / lg.height)
+    return lg.resize((max(1, round(lg.width * k)), max(1, round(lg.height * k))), Image.LANCZOS)
+
+
+def paste_at(img, logo, center):
+    img.paste(logo, (center[0] - logo.width // 2, center[1] - logo.height // 2), logo)
+
+
+def texture_image(kit, crest=None, sponsor=None, brand=None, base=None):
+    """a textura 2048 x 2048 (RGB): o desenho do kit, ou a textura importada, com os logos"""
+    if base is not None:
+        img = base.convert("RGB")
+        if img.size != (K.N, K.N):
+            img = img.resize((K.N, K.N), Image.LANCZOS)
+    else:
+        img = kitmaker.draw(kit)
     if crest is not None:
-        buf = io.BytesIO()
-        crest.save(buf, "PNG")
-        buf.seek(0)
-        kitmaker.paste_crest(img, buf)
-    if sponsor is not None:
-        paste_fit(img, sponsor, SPONSOR_CENTER, SPONSOR_BOX)
+        paste_at(img, fit(crest, CREST_SIZE, CREST_SIZE), CREST_AT)
+        paste_at(img, fit(crest, SHORTS_SIZE, SHORTS_SIZE).transpose(Image.Transpose.ROTATE_270), SHORTS_CREST_AT)
     if brand is not None:
-        paste_fit(img, brand, BRAND_CENTER, (BRAND_SIZE, BRAND_SIZE))
+        paste_at(img, fit(brand, BRAND_SIZE, BRAND_SIZE), BRAND_AT)
+        paste_at(img, fit(brand, SHORTS_SIZE, SHORTS_SIZE).transpose(Image.Transpose.ROTATE_90), SHORTS_BRAND_AT)
+    if sponsor is not None:
+        paste_at(img, fit(sponsor, *SPONSOR_BOX), SPONSOR_AT)
+    return img
+
+
+def png(img):
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
+
+
+def texture_png(kit, crest=None, sponsor=None, brand=None, base=None):
+    return png(texture_image(kit, crest, sponsor, brand, base))
+
+
+def ftex_png(data):
+    """a imagem de um .ftex de uniforme (o primeiro mip) em PNG, ou None"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "kit.ftex")
+        with open(path, "wb") as f:
+            f.write(data)
+        try:
+            return png(kitpics.ftex_image(path))
+        except (OSError, ValueError, struct.error, zlib.error):
+            return None
+
+
+VARIANTS = re.compile(r"^[pg][1-9]$")
+
+
+def kitserver_zip(img, team, var):
+    """a pasta do Kit Server do clube `team` com o uniforme `var` (p1, p2, g1...), em zip:
+    <team>/<var>/u<team><var>.ftex, números e nomes próprios do Mod Studio e config.txt"""
+    with tempfile.TemporaryDirectory() as tmp:
+        pic = os.path.join(tmp, var + ".png")
+        img.save(pic, "PNG")
+        dst = os.path.join(tmp, str(team))
+        kitpics.make_kit({var: pic}, team, dst)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for d, _dirs, files in os.walk(dst):
+                for f in sorted(files):
+                    full = os.path.join(d, f)
+                    z.write(full, os.path.relpath(full, tmp))
+        return buf.getvalue()
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -150,20 +216,35 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_bytes(panel_png(kit, w, q.get("view", "front")), "image/png", cache=True)
         return super().do_GET()
 
+    def read_body(self, limit=40 << 20):
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        return self.rfile.read(min(n, limit))
+
     def do_POST(self):
-        if urlparse(self.path).path != "/api/texture.png":
+        path = urlparse(self.path).path
+        if path == "/api/ftex.png":
+            out = ftex_png(self.read_body())
+            if out is None:
+                return self.send_error(400, "não é um .ftex de uniforme que eu consiga ler")
+            return self.send_bytes(out, "image/png")
+        if path not in ("/api/texture.png", "/api/kitserver.zip"):
             return self.send_error(404)
         try:
-            n = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(min(n, 20 << 20)) or b"{}")
+            body = json.loads(self.read_body() or b"{}")
         except (ValueError, json.JSONDecodeError):
             return self.send_error(400, "pedido inválido")
+        base = data_image(body.get("base"))
         kit = kit_words(body.get("kit"))
-        if not kit:
+        if not kit and base is None:
             return self.send_error(400, "kit inválido")
-        png = texture_png(kit, data_image(body.get("crest")), data_image(body.get("sponsor")),
-                          data_image(body.get("brand")))
-        return self.send_bytes(png, "image/png")
+        img = texture_image(kit, data_image(body.get("crest")), data_image(body.get("sponsor")),
+                            data_image(body.get("brand")), base)
+        if path == "/api/texture.png":
+            return self.send_bytes(png(img), "image/png")
+        team, var = str(body.get("team", "")), str(body.get("var", "p1"))
+        if not team.isdigit() or not 0 < int(team) < 100000 or not VARIANTS.match(var):
+            return self.send_error(400, "id do clube ou uniforme inválido")
+        return self.send_bytes(kitserver_zip(img, int(team), var), "application/zip")
 
 
 def main():
