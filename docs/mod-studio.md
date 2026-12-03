@@ -93,5 +93,18 @@ A lista de clubes é a da Allsvenskan 2025 e precisa ser confirmada para a tempo
 ## Estado (03/12/2026)
 
 - `plan`: aprovado com as tabelas dos três CPKs `data_s2627*` (competição 130, região 29, 1ª divisão da Suécia).
-- `build`: chega até as etapas de módulos e para sem o `FL_2027.exe`. Em uma pasta de teste sem executável, o mundo é gerado (14 clubes novos, 420 jogadores), e o `export --test` gera o zip com 115 arquivos.
+- `build`: concluído com o `FL_2027.exe` da instalação do usuário (448 MB, md5 `2de8a25eb6f89727069732ab8d353940`). Resultado: Allsvenskan com 16 clubes, Malmö FF (1702) e IF Elfsborg (5325) reaproveitados do jogo e 14 clubes novos (ids 71581–71586 e 71588–71595), com 420 jogadores provisórios. Com o executável, o mundo inclui os módulos de região (`fl26regions.lua` e `fl26regnames.lua`).
+- `export --version 1`: gera `build/Allsvenskan-FL27.zip` com 119 arquivos. O zip não entra no Git.
+- Faltam três ajustes de menu, porque os arquivos de origem ficam nos CPKs base do jogo e não nos `data_s2627*`: as bandeiras na seleção de categoria (`compeCategorySelect.bin`), a coluna MP no ranking (`rankingTeam.bin`) e os escudos na lista de times (`teamSelectSingle.bin`). A liga funciona sem eles.
+- Os 14 clubes novos usam estádios do jogo, uniformes gerados e elencos com nomes fictícios. Elencos reais dependem do NewLife Database Europe.
 - Teste no jogo: pendente.
+
+### Instalar e remover
+
+Instale pelo FL Mod Studio: **My world → + Add... → Install the world**, escolha o zip e clique em Install. O Mod Studio precisa ter os módulos instalados (**Home → Install now**). Ele copia `SiderAddons/livecpk/_FL26Allsvenskan`, põe o `fl26world.txt` em `SiderAddons/modules` e liga o mundo.
+
+Para remover, desligue ou apague o mundo `_FL26Allsvenskan` no Mod Studio. À mão: apague a linha `cpk.root = ".\livecpk\_FL26Allsvenskan"` do `sider.ini`, a pasta `SiderAddons/livecpk/_FL26Allsvenskan` e o `SiderAddons/modules/fl26world.txt`.
+
+### Teste no jogo
+
+Use uma carreira nova da Master League. Confira se a Suécia e a Allsvenskan aparecem na seleção, se os 16 clubes estão presentes, se o calendário é gerado e se as ligas originais continuam disponíveis. Jogue uma partida, salve e reabra a carreira.
