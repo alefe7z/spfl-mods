@@ -102,6 +102,7 @@ def add_files(zpath, out):
     for f in ("LICENSE", "LICENSE-MIT"):
         shutil.copy2(os.path.join(VENDOR, f), os.path.join(out, f + ".txt"))
     shutil.copy2(os.path.join(ROOT, "linux", "NOTICE.md"), os.path.join(out, "NOTICE.md"))
+    shutil.copy2(os.path.join(VENDOR, "CHANGES-spfl-mods.md"), os.path.join(out, "CHANGES-spfl-mods.md"))
 
 
 def main():
