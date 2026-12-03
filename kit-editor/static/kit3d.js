@@ -377,9 +377,12 @@ export class Kit3D {
     // o avesso (visto pela gola e pelas mangas) um pouco mais escuro
     this.inner = mat(THREE.BackSide);
     this.inner.color = new THREE.Color(0x8a8a8a);
+    this.both = mat(THREE.DoubleSide);
     this.group = new THREE.Group();
     scene.add(this.group);
+    this.game = null;
     this.build();
+    this.loadGameModel();
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
@@ -392,8 +395,46 @@ export class Kit3D {
     loop();
   }
 
+  // o modelo do próprio jogo (models/uniforme.json, gerado por tools/extrair_modelos.py a partir
+  // do dt35_g4.cpk do usuário); sem ele fica a malha aproximada
+  async loadGameModel() {
+    try {
+      const r = await fetch("models/uniforme.json");
+      if (!r.ok) return;
+      const data = await r.json();
+      this.game = Object.entries(data.partes).flatMap(([part, ms]) => ms.map((m) => {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.Float32BufferAttribute(m.positions, 3));
+        g.setAttribute("normal", new THREE.Float32BufferAttribute(m.normals, 3));
+        g.setAttribute("uv", new THREE.Float32BufferAttribute(m.uvs, 2));
+        const idx = m.indices.slice();
+        // o Fox Engine enrola os triângulos no sentido horário; o three.js espera o anti-horário
+        for (let k = 0; k < idx.length; k += 3) [idx[k + 1], idx[k + 2]] = [idx[k + 2], idx[k + 1]];
+        g.setIndex(idx);
+        g.translate(0, -0.95, 0);
+        g.userData.part = part;
+        return g;
+      }));
+      this.build();
+      this.host.dispatchEvent(new Event("kit3d-model"));
+    } catch (e) { /* sem modelo do jogo: segue a malha aproximada */ }
+  }
+
   build() {
     this.group.clear();
+    if (this.game) {
+      for (const g of this.game) {
+        // o calção tem abas que dobram para dentro: os dois lados na mesma cor
+        const mats = g.userData.part === "calcao" ? [this.both] : [this.outer, this.inner];
+        for (const m of mats) {
+          const mesh = new THREE.Mesh(g, m);
+          mesh.castShadow = m === this.outer;
+          mesh.receiveShadow = true;
+          this.group.add(mesh);
+        }
+      }
+      return;
+    }
     const add = (g) => {
       for (const m of [this.outer, this.inner]) {
         const mesh = new THREE.Mesh(g, m);

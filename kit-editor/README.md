@@ -69,8 +69,18 @@ As constantes estão no início de `server.py`. O escudo do kitmaker do Mod Stud
 
 Verificado: o `.ftex` gerado volta a ser lido como imagem de 2048 × 2048 com as cores certas. Ainda não foi testado no jogo.
 
-## Vista 3D (prévia)
+## Vista 3D
 
-O botão **3D (prévia)** mostra a textura aplicada a uma malha de camisa e calção gerada em `static/kit3d.js`, com three.js 0.187.0 (licença MIT, em `static/vendor/three/`). Dá para girar, aproximar, e a textura é atualizada a cada mudança.
+O botão **3D (prévia)** mostra a textura aplicada ao modelo de uniforme do próprio FL27: camisa (`shirt_out`), mangas curtas (`sleeve_short_001`), gola redonda (`collar_001`) e calção (`cloth/pants_001`). Esses modelos vêm do `dt35_g4.cpk` da pasta `Data` do jogo. São arquivos do jogo e não estão no repositório. Cada pessoa extrai do próprio FL27:
 
-O mapa da malha foi conferido com texturas reais do FL27: escudo, patrocínio, costas, mangas, gola e calção caem no lugar. A silhueta ainda é uma aproximação. O modelo `.fmdl` do jogo não está no `dt34.cpk` e fica em outro CPK da pasta `Data`. As texturas e os modelos do jogo ficam fora do repositório.
+```bash
+python3 kit-editor/tools/extrair_modelos.py "C:\caminho\do\FL27\Data"
+```
+
+O script grava `kit-editor/static/models/uniforme.json`, que o `.gitignore` mantém fora do Git. Sem esse arquivo, a vista 3D usa uma malha aproximada gerada em `static/kit3d.js`.
+
+- `tools/cpk.py` lê o índice do CPK e extrai os arquivos.
+- `tools/fmdl.py` lê posições, normais, coordenadas de textura e triângulos dos `.fmdl`. Foi escrito a partir da estrutura observada nos arquivos do jogo.
+- A cena usa three.js 0.187.0 (licença MIT, em `static/vendor/three/`).
+
+Verificado com texturas reais do jogo e com kits do editor: frente, costas, mangas, gola e calção caem no lugar. A gola é sempre a redonda: a escolha "Em V" muda só as vistas planas.

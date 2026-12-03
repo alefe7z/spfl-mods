@@ -22,3 +22,6 @@ GRAPHICS*
 __pycache__/
 *.pyc
 /dist/
+
+# modelo 3D do uniforme extraído do jogo do usuário (kit-editor/tools/extrair_modelos.py)
+/kit-editor/static/models/
