@@ -12,3 +12,5 @@ O projeto está em fase de diagnóstico. Ainda não há pacote instalável.
 - Em uma nova Master League, conferir a seleção da liga, o calendário, os clubes e a presença das ligas originais.
 
 [Diagnóstico dos pacotes do SPFL27](docs/diagnostico.md)
+
+[Instruções para agentes de IA](AGENTS.md)
