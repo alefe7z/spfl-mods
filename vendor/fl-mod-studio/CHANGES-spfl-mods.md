@@ -30,6 +30,8 @@ repositório `alefe7z/spfl-mods` estão abaixo. Todo o resto é o código origin
   - `window.py`: a janela do editor (QtWebEngine), num processo próprio.
   - `modelos.py`, `cpkfile.py` e `fmdl.py`: leitura dos modelos 3D do `dt35_g4.cpk` do jogo.
   - `static/`: a interface, com o three.js 0.187.0 (MIT).
+  - `static/base2d.svg`: o desenho base em vetor feito pelo usuário. `static/sheet.js` monta
+    a vista **Frente e costas** sobre ele (camisa, calção e meiões de frente e de costas).
 - `tools/modstudio/pages/kiteditor.py` (novo): a página **Kit editor**. Ela liga o servidor,
   abre a janela do editor, lê os modelos 3D do jogo para
   `%APPDATA%\FL26ModStudio\kiteditor-models` e instala o uniforme no Kit Server.

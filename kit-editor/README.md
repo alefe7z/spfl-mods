@@ -55,7 +55,24 @@ python3 kit-editor/tools/extrair_modelos.py "C:\caminho\do\FL27"
 - As 153 golas do jogo, na vista 3D e no `config.txt` exportado.
 - Escudo, marca do fornecedor e patrocínio, enviados como imagem PNG.
 - Importação de uma textura do jogo (`.ftex` ou `.png`) para pôr logos por cima.
-- Vista **Frente e costas**: uma folha em vetor (`static/sheet.js`) com a camisa de frente e de costas, o calção de frente e de costas, os meiões e o escudo, com nome e número de prévia. O desenho é próprio do spfl-mods.
+- Vista **Frente e costas**: uma folha em vetor (`static/sheet.js`) com a camisa de frente e de costas, o calção de frente e de costas, os meiões e o escudo, com nome e número de prévia. O contorno vem do desenho base do usuário, `static/base2d.svg` (vetor feito no CorelDRAW), lido pela página ao abrir; as costas saem do mesmo desenho.
+
+  Para trocar o desenho, substitua `static/base2d.svg` por outro com os caminhos (`<path>`) na mesma ordem:
+
+  | # | Parte |
+  |---|---|
+  | 0, 1 | boca da manga esquerda e direita |
+  | 2 | camisa com as mangas (uma peça) |
+  | 3 | barra de trás |
+  | 4 | gola |
+  | 5 | linha de cima da nuca (caminho aberto) |
+  | 6 | calção |
+  | 7, 8 | aberturas das pernas |
+  | 9 | cós de trás |
+  | 10, 11 | meião esquerdo: faixa e perna |
+  | 12, 13 | meião direito: faixa e perna |
+
+  As posições de logos, costura das mangas e punhos em `sheet.js` estão nas unidades desse desenho (viewBox `0 0 17283 20474`); um desenho com outras proporções pede ajuste dessas constantes.
 - Vistas **3D** (o modelo do jogo, que gira) e **Textura do jogo**.
 - Exportação da textura de 2048 × 2048 em PNG, da pasta do Kit Server em zip e, no Mod Studio, instalação direta no jogo.
 
