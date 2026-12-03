@@ -14,3 +14,7 @@
 EDIT*
 SYSTEM*
 GRAPHICS*
+/jogo/
+/tabelas/
+/build/
+__pycache__/

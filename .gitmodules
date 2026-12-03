@@ -1,0 +1,3 @@
+[submodule "vendor/fl-mod-studio"]
+	path = vendor/fl-mod-studio
+	url = https://github.com/Matozanato/FootballLife-new-leagues.git

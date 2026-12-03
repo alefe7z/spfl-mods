@@ -1,0 +1,16 @@
+{
+  "world": "_FL26Allsvenskan",
+  "leagues": [
+    {
+      "name": "Allsvenskan",
+      "country": "Sweden",
+      "clubs": 16,
+      "legs": 2,
+      "season": "calendar",
+      "club_names": ["Malmö FF", "IF Elfsborg", "AIK", "BK Häcken", "Degerfors IF", "Djurgårdens IF",
+                     "GAIS", "Halmstads BK", "Hammarby IF", "IF Brommapojkarna", "IFK Göteborg",
+                     "IFK Norrköping", "IFK Värnamo", "IK Sirius", "Mjällby AIF", "Östers IF"],
+      "game_clubs": [{"at": 0, "id": 1702, "keep": true}, {"at": 1, "id": 5325, "keep": true}]
+    }
+  ]
+}
