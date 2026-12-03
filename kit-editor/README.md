@@ -44,3 +44,11 @@ O trabalho fica salvo no navegador.
 1. Exportar em `.ftex`, o formato de textura do jogo.
 2. Gerar a pasta do Kit Server com o `kitpics.py` do Mod Studio.
 3. Visualização em 3D.
+
+## Vista 3D (prévia)
+
+O botão **3D (prévia)** mostra a textura do jogo aplicada a uma malha de camisa e calção gerada em
+`static/kit3d.js`, com three.js 0.187.0 (licença MIT, em `static/vendor/three/`). A integração
+funciona: girar, aproximar, iluminação, tecido e textura atualizada a cada mudança. A malha é
+provisória e ainda não tem aparência realista. O próximo passo é trocá-la pelo modelo de uniforme
+extraído da instalação do FL27 do usuário. Esse modelo é arquivo do jogo e fica fora do repositório.

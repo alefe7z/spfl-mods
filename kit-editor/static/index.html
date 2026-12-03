@@ -47,6 +47,7 @@
   <section class="stage">
     <div class="views seg" id="views">
       <button data-v="front" class="on">Frente</button>
+      <button data-v="3d" title="Malha provisória; o modelo do jogo ainda não está integrado">3D (prévia)</button>
       <button data-v="back">Costas</button>
       <button data-v="texture">Textura do jogo</button>
     </div>
@@ -148,6 +149,10 @@
 </svg>
 </template>
 
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+<script type="module" src="kit3d.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

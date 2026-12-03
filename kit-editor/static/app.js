@@ -161,9 +161,8 @@ async function texture() {
   if (!r.ok) throw new Error(await r.text());
   return r.blob();
 }
-function drawTexture() {
-  const host = $("#canvas");
-  if (!host.querySelector("img.texture")) host.innerHTML = '<img class="texture" alt="Textura do uniforme">';
+// a textura do jogo, pedida ao servidor sem pressa (uma vez por rajada de mudanças)
+function withTexture(use) {
   clearTimeout(texTimer);
   const seq = ++texSeq;
   texTimer = setTimeout(async () => {
@@ -172,13 +171,32 @@ function drawTexture() {
       if (seq !== texSeq) return;
       if (texUrl) URL.revokeObjectURL(texUrl);
       texUrl = URL.createObjectURL(blob);
-      host.querySelector("img.texture").src = texUrl;
+      use(texUrl);
     } catch (e) { toast("Não consegui gerar a textura: " + e.message); }
   }, 150);
 }
+function drawTexture() {
+  const host = $("#canvas");
+  if (!host.querySelector("img.texture")) host.innerHTML = '<img class="texture" alt="Textura do uniforme">';
+  withTexture((url) => { const img = host.querySelector("img.texture"); if (img) img.src = url; });
+}
+
+// a vista 3D (kit3d.js, módulo): monta uma vez e troca só a textura e a gola
+let k3d = null;
+function draw3D() {
+  const host = $("#canvas");
+  if (!window.Kit3D) { window.addEventListener("kit3d-ready", () => S.view === "3d" && draw3D(), { once: true }); return; }
+  if (!k3d || !host.contains(k3d.host)) {
+    if (k3d) k3d.dispose();
+    host.innerHTML = '<div class="stage3d"></div><p class="hint3d">Arraste para girar · role para aproximar</p>';
+    k3d = new window.Kit3D(host.querySelector(".stage3d"));
+  }
+  k3d.setCollar(S.collar);
+  withTexture((url) => k3d && k3d.setTexture(url));
+}
 
 function render() {
-  if (S.view === "texture") drawTexture(); else drawKit();
+  if (S.view === "texture") drawTexture(); else if (S.view === "3d") draw3D(); else drawKit();
   const p = BY[S.pattern];
   const n = p ? LIB.patterns.filter((q) => q.family === p.family) : [];
   $("#meta").textContent = p ? `${p.family_name} · modelo ${n.indexOf(p) + 1} de ${n.length}` : "";
@@ -296,7 +314,7 @@ function wire() {
   $("#collar").addEventListener("click", (e) => { const v = e.target.dataset.v; if (v) { S.collar = v; render(); } });
   $("#views").addEventListener("click", (e) => {
     const v = e.target.dataset.v;
-    if (v) { S.view = v; $("#canvas").innerHTML = ""; render(); }
+    if (v) { if (k3d) { k3d.dispose(); k3d = null; } S.view = v; $("#canvas").innerHTML = ""; render(); }
   });
 
   $("#families").addEventListener("click", (e) => {
